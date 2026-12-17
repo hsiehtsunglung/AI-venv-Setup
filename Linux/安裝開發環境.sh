@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# AI 開發環境自動安裝（Ubuntu / Debian，含 WSL）
+#
+# 用法：bash 安裝開發環境.sh [--update] [--skip 項目] ...
+#   --update        已安裝的工具也更新到最新版
+#   --skip 項目     跳過指定項目，可重複使用：
+#                   git gh node python pypackages uv chrome vscode desktop claude codex agy
+#   --timeout 分鐘  每個步驟的逾時（預設 15）
+set -u
+
+UPDATE=0; TIMEOUT=15; SKIP=" "
+bad_option() { echo "$1 的參數錯誤或缺少值，請用 --help 看說明。" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --update) UPDATE=1 ;;
+    --skip)
+      case "${2:-}" in
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy) SKIP="$SKIP$2 " ;;
+        *) bad_option "$1" ;;
+      esac
+      shift ;;
+    --timeout) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || bad_option "$1"; TIMEOUT="$2"; shift ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    *) echo "不認得的參數：$1（用 --help 看說明）"; exit 2 ;;
+  esac
+  shift
+done
+
+# ---------------------------------------------------------------- 執行前檢查
+if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
+  echo "請不要用 sudo 執行，直接執行 bash 安裝開發環境.sh 即可，需要時會自己問密碼。"; exit 1
+fi
+if ! command -v apt-get >/dev/null; then echo "目前只支援 Ubuntu / Debian（需要 apt）。"; exit 1; fi
+case "$(uname -m)" in x86_64|aarch64) ;; *) echo "只支援 64 位元（x86_64 / arm64）。"; exit 1 ;; esac
+ARCH="$(dpkg --print-architecture)"
+
+IS_WSL=0; grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=1
+HAS_DESKTOP=0
+if [ $IS_WSL -eq 0 ] && { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || compgen -G '/usr/share/xsessions/*.desktop' >/dev/null || compgen -G '/usr/share/wayland-sessions/*.desktop' >/dev/null; }; then HAS_DESKTOP=1; fi
+
+# WSL 會把 Windows 的 PATH 接進來，會誤把 Windows 的 node、codex 當成 Linux 的，所以先拿掉
+PATH="$HOME/.local/bin:$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)"; export PATH
+
+LOG="${TMPDIR:-/tmp}/devenv-setup-$(date +%Y%m%d-%H%M%S).log"
+STEPLOG="$(mktemp)" || exit 1
+WORK="$(mktemp -d)" || exit 1
+chmod 755 "$WORK"
+KEEP=""; cleanup() { [ -n "$KEEP" ] && kill "$KEEP" 2>/dev/null; rm -rf "$STEPLOG" "$WORK"; }; trap cleanup EXIT
+
+C_CYAN=$'\e[36m'; C_GRN=$'\e[32m'; C_YEL=$'\e[33m'; C_RED=$'\e[31m'; C_MAG=$'\e[35m'; C_0=$'\e[0m'
+say()  { printf '%s\n' "$*"; printf '%s\n' "$*" | sed 's/\x1b\[[0-9;]*m//g' >>"$LOG"; }
+step() { say ""; say "${C_CYAN}==> $*${C_0}"; }
+info() { say "    $*"; }
+ok()   { say "    ${C_GRN}[OK] $*${C_0}"; }
+warn() { say "    ${C_YEL}[!]  $*${C_0}"; }
+fail() { say "    ${C_RED}[X]  $*${C_0}"; }
+
+RESULTS=(); FAILED=0; FAIL_STATUS='失敗'
+result() { RESULTS+=("$1|$2|$3"); case "$2" in 失敗|逾時) FAILED=$((FAILED+1)) ;; esac; }
+want()   { case "$SKIP" in *" $1 "*) return 1 ;; *) return 0 ;; esac; }
+have()   { command -v "$1" >/dev/null 2>&1; }
+ver()    { "$@" 2>/dev/null | head -n1; }
+
+# 執行一個步驟：輸出寫進紀錄檔；失敗時把最後幾行顯示出來
+run() {
+  local label="$1" rc; shift
+  printf '\n--- RUN %s: %s\n' "$label" "$*" >>"$LOG"
+  timeout --foreground -k 15 "${TIMEOUT}m" "$@" </dev/null >"$STEPLOG" 2>&1; rc=$?
+  cat "$STEPLOG" >>"$LOG"
+  FAIL_STATUS='失敗'
+  if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then FAIL_STATUS='逾時'; fail "$label 超過 $TIMEOUT 分鐘沒有完成，已跳過"
+  elif [ $rc -ne 0 ]; then fail "$label 失敗（代碼 $rc）"; tail -n 4 "$STEPLOG" | sed 's/^/         /'; fi
+  return $rc
+}
+SUDO=(); [ "$(id -u)" -ne 0 ] && SUDO=(sudo)
+# sudo 要包在 timeout 裡面會殺不掉 root 的程序，所以讓 timeout 跟著用 root 執行
+srun() { local label="$1" rc; shift
+  printf '\n--- SUDO %s: %s\n' "$label" "$*" >>"$LOG"
+  "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout --foreground -k 15 "${TIMEOUT}m" "$@" </dev/null >"$STEPLOG" 2>&1; rc=$?
+  cat "$STEPLOG" >>"$LOG"
+  FAIL_STATUS='失敗'
+  if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then FAIL_STATUS='逾時'; fail "$label 超過 $TIMEOUT 分鐘沒有完成，已跳過"
+  elif [ $rc -ne 0 ]; then fail "$label 失敗（代碼 $rc）"; tail -n 4 "$STEPLOG" | sed 's/^/         /'; fi
+  return $rc
+}
+# 來源連不上時，apt-get update 只會警告、照樣回傳 0，之後 install 也會說「已是最新版」。
+# 所以記下沒抓到的來源，更新時再用 apt_fresh 確認這個套件自己的來源有抓到，才算更新成功
+APT_ERR=''
+apt_update() {
+  local rc; srun "apt update" env LC_ALL=C apt-get -o DPkg::Lock::Timeout=300 update; rc=$?
+  APT_ERR="$(grep '^Err:' "$STEPLOG")"; [ $rc -ne 0 ] && [ -z "$APT_ERR" ] && APT_ERR='全部'
+  return $rc
+}
+apt_fresh() {
+  [ $UPDATE -eq 1 ] && [ -n "$APT_ERR" ] || return 0
+  local uri; for uri in $(apt-cache policy "$1" | grep -oE '[a-z+]+:/[^ ]+' | sort -u); do
+    [ "$APT_ERR" = '全部' ] || grep -qF " $uri " <<<"$APT_ERR" || continue
+    fail "套件來源 $uri 沒有更新成功，無法確認 $1 是不是最新版"; return 1
+  done
+}
+apt_install() { local label="$1"; shift; srun "安裝 $label" apt-get -o DPkg::Lock::Timeout=300 install -y "$@"; }
+fetch()       { run "下載 $1" curl -fsSL --retry 3 -o "$3" "$2"; }
+
+# 顯示並記錄：名稱 狀態 版本。安裝或更新沒成功時，就算還有舊版可用也要算失敗
+finish() {
+  case "$2" in
+    失敗|逾時) [ -z "$3" ] || warn "沒有安裝或更新成功，目前的版本：$1 $3" ;;
+    *) ok "$1 $3" ;;
+  esac
+  result "$1" "$2" "$3"
+}
+
+# 通用流程：tool 名稱 指令 安裝函式。先看安裝函式的結束代碼，再確認指令在不在
+tool() {
+  local name="$1" cmd="$2" installer="$3" status='已存在'
+  step "$name"
+  if have "$cmd" && [ $UPDATE -eq 0 ]; then ok "已安裝，略過"
+  else
+    FAIL_STATUS='失敗'
+    if "$installer"; then status='已安裝'; else status="$FAIL_STATUS"; fi
+    hash -r
+  fi
+  if have "$cmd"; then finish "$name" "$status" "$(ver "$cmd" --version)"
+  else fail "找不到 $cmd"; result "$name" "$FAIL_STATUS" ''; fi
+}
+
+# ---------------------------------------------------------------- 各項目的安裝方式
+i_git() { apt_install Git git && apt_fresh git; }
+i_gh() {
+  fetch 'GitHub CLI 金鑰' https://cli.github.com/packages/githubcli-archive-keyring.gpg "$WORK/gh.gpg" || return 1
+  srun '設定 GitHub CLI 來源' install -D -m 644 "$WORK/gh.gpg" /etc/apt/keyrings/githubcli-archive-keyring.gpg || return 1
+  echo "deb [arch=$ARCH signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" >"$WORK/github-cli.list"
+  srun '設定 GitHub CLI 來源' install -D -m 644 "$WORK/github-cli.list" /etc/apt/sources.list.d/github-cli.list || return 1
+  apt_update && apt_install 'GitHub CLI' gh
+}
+i_node() {
+  fetch 'Node.js 來源設定' https://deb.nodesource.com/setup_lts.x "$WORK/node.sh" || return 1
+  srun '設定 Node.js 來源' bash "$WORK/node.sh" || return 1
+  apt_install 'Node.js' nodejs
+}
+i_python() { apt_install Python python3 python3-venv python3-pip && apt_fresh python3; }
+i_uv()     { fetch uv https://astral.sh/uv/install.sh "$WORK/uv.sh" && run '安裝 uv' env UV_NO_MODIFY_PATH=1 sh "$WORK/uv.sh"; }
+i_chrome() { fetch 'Google Chrome' https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb "$WORK/chrome.deb" && apt_install 'Google Chrome' "$WORK/chrome.deb"; }
+i_vscode() {
+  local a=x64; [ "$ARCH" = arm64 ] && a=arm64
+  fetch 'VS Code' "https://update.code.visualstudio.com/latest/linux-deb-$a/stable" "$WORK/code.deb" && apt_install 'VS Code' "$WORK/code.deb"
+}
+i_desktop() {
+  have gpg || apt_install gnupg gnupg || return 1
+  fetch 'Claude Desktop 金鑰' https://downloads.claude.ai/claude-desktop/key.asc "$WORK/claude.asc" || return 1
+  if ! gpg --show-keys --with-colons "$WORK/claude.asc" 2>/dev/null | grep -q '^fpr:*31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'; then
+    fail "Claude Desktop 的金鑰和官方公布的不符，為了安全已停止"; return 1
+  fi
+  srun '設定 Claude Desktop 來源' install -m 644 "$WORK/claude.asc" /usr/share/keyrings/claude-desktop-archive-keyring.asc || return 1
+  echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" >"$WORK/claude.list"
+  srun '設定 Claude Desktop 來源' install -m 644 "$WORK/claude.list" /etc/apt/sources.list.d/claude-desktop.list || return 1
+  apt_update && apt_install 'Claude Desktop' claude-desktop
+}
+i_claude() { fetch 'Claude Code' https://claude.ai/install.sh "$WORK/claude.sh" && run '安裝 Claude Code' bash "$WORK/claude.sh" latest; }
+i_codex()  { fetch Codex https://chatgpt.com/codex/install.sh "$WORK/codex.sh" && run '安裝 Codex' env CODEX_NON_INTERACTIVE=1 sh "$WORK/codex.sh"; }
+i_agy()    { # 官方安裝程式偵測到既有檔案就不會重裝，更新時先移開，失敗再放回來
+  local bin="$HOME/.local/bin/agy" rc
+  fetch Antigravity https://antigravity.google/cli/install.sh "$WORK/agy.sh" || return 1
+  [ -f "$bin" ] && mv -f "$bin" "$bin.old"
+  run '安裝 Antigravity' bash "$WORK/agy.sh"; rc=$?
+  if [ $rc -eq 0 ] && [ -f "$bin" ]; then rm -f "$bin.old"
+  elif [ -f "$bin.old" ]; then mv -f "$bin.old" "$bin"; [ $rc -ne 0 ] || rc=1; fi
+  return $rc
+}
+
+# ================================================================ 開始
+say "${C_MAG}============================================================${C_0}"
+say "${C_MAG}  AI 開發環境自動安裝（Linux）${C_0}"
+say "${C_MAG}============================================================${C_0}"
+info "系統：$(. /etc/os-release; echo "$PRETTY_NAME")$([ $IS_WSL -eq 1 ] && echo '（WSL）')"
+info "紀錄檔：$LOG"
+if [ $UPDATE -eq 1 ]; then info "模式：更新"; else info "模式：安裝（已安裝的會略過）"; fi
+
+if [ ${#SUDO[@]} -gt 0 ]; then
+  have sudo || { fail "這台沒有 sudo，請先用 root 安裝 sudo。"; exit 1; }
+  info "安裝系統套件需要你的密碼："
+  sudo -v || { fail "密碼驗證失敗，已停止。"; exit 1; }
+  (
+    trap 'if [ -n "${sleeper:-}" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
+    while :; do
+      sleep 50 & sleeper=$!
+      wait "$sleeper" || exit
+      sleeper=''
+      sudo -n true || exit
+    done
+  ) </dev/null >/dev/null 2>&1 & KEEP=$!
+fi
+
+step "準備套件來源"
+apt_update; [ -z "$APT_ERR" ] || warn "有套件來源沒有更新成功，後面的項目可能會受影響"
+apt_install '基本工具' curl ca-certificates || { fail "裝不了基本工具，已停止，請確認網路。"; exit 1; }
+ok "完成"
+
+want git    && tool Git git i_git
+want gh     && tool 'GitHub CLI' gh i_gh
+want node   && tool 'Node.js LTS' node i_node
+
+if want python; then
+  # 有 python3 但沒有 venv 模組時也要補裝
+  if have python3 && ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
+    step Python; st='已安裝'; i_python || st="$FAIL_STATUS"; finish Python "$st" "$(ver python3 --version)"
+  else tool Python python3 i_python; fi
+fi
+
+want uv && tool uv uv i_uv
+
+if want pypackages; then
+  # Ubuntu / Debian 不允許把套件直接裝進系統 Python，所以放在獨立的虛擬環境
+  step 'Python 套件（markdown、pypdf：轉 PDF 用，PySide6：視窗程式用）'
+  VENV="$HOME/.venvs/ai"
+  [ -x "$VENV/bin/python" ] || run '建立虛擬環境' python3 -m venv "$VENV"
+  for p in markdown pypdf PySide6; do
+    pv() { "$VENV/bin/python" -c "import importlib.metadata as m; print(m.version('$p'))" 2>/dev/null; }
+    st='已存在'; FAIL_STATUS='失敗'; old="$(pv)"
+    if [ -z "$old" ] || [ $UPDATE -eq 1 ]; then
+      if run "安裝 $p" "$VENV/bin/python" -m pip install -q --upgrade --disable-pip-version-check "$p"; then st='已安裝'; else st="$FAIL_STATUS"; fi
+      # 連不上 PyPI 時，pip 會說已裝的版本「已符合」並回傳 0，所以版本沒變就要確認連得到
+      if [ "$st" = '已安裝' ] && [ "$(pv)" = "$old" ]; then run '連線到 PyPI' curl -fsSI --max-time 30 -o /dev/null https://pypi.org/simple/pip/ || st="$FAIL_STATUS"; fi
+    fi
+    v="$(pv)"; [ -n "$v" ] || st="$FAIL_STATUS"
+    finish "$p" "$st" "$v"
+  done
+  info "使用前先執行：source ~/.venvs/ai/bin/activate"
+fi
+
+if want chrome; then
+  if [ "$ARCH" = amd64 ]; then tool 'Google Chrome（playwright 用）' google-chrome i_chrome
+  else step 'Google Chrome'; warn "沒有 arm64 版，略過"; result 'Google Chrome' '略過' ''; fi
+fi
+
+for item in 'vscode|VS Code|code' 'desktop|Claude Desktop|claude-desktop'; do
+  IFS='|' read -r key name cmd <<<"$item"
+  want "$key" || continue
+  if [ $IS_WSL -eq 1 ]; then step "$name"; warn "WSL 請用 Windows 版，略過"; result "$name" '略過' 'WSL 請用 Windows 版'
+  elif [ $HAS_DESKTOP -eq 0 ]; then step "$name"; warn "這台沒有桌面環境，略過"; result "$name" '略過' '沒有桌面環境'
+  elif [ "$key" = desktop ]; then
+    step "$name"; st='已存在'; FAIL_STATUS='失敗'
+    if have "$cmd" && [ $UPDATE -eq 0 ]; then ok "已安裝，略過"; elif i_desktop; then st='已安裝'; else st="$FAIL_STATUS"; fi
+    v="$(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null)"; [ -n "$v" ] || st="$FAIL_STATUS"
+    finish "$name" "$st" "$v"
+  else tool "$name" "$cmd" i_vscode; fi
+done
+
+want claude && tool 'Claude Code' claude i_claude
+want codex  && tool 'Codex CLI' codex i_codex
+want agy    && tool 'Antigravity CLI' agy i_agy
+
+# ---------------------------------------------------------------- PATH
+step "PATH"
+RCS=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && RCS+=("$HOME/.zshrc")
+for rc in "${RCS[@]}"; do
+  if grep -qs '# AISetup PATH' "$rc"; then ok "已經設好：$rc"
+  else printf '\n# AISetup PATH\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n' >>"$rc"; ok "已加入：$rc"; fi
+done
+
+# ---------------------------------------------------------------- 結果
+say ""; say "${C_MAG}=================== 安裝結果 ===================${C_0}"
+for r in "${RESULTS[@]}"; do IFS='|' read -r n s v <<<"$r"
+  case "$s" in 失敗|逾時) c=$C_RED ;; 略過) c=$C_YEL ;; *) c=$C_GRN ;; esac
+  say "  ${c}${s}${C_0}  $n${v:+  —  $v}"
+done
+say ""
+if [ $FAILED -gt 0 ]; then
+  say "${C_RED}有 $FAILED 個項目失敗或逾時，詳情請看：$LOG${C_0}"
+  if [ $UPDATE -eq 1 ]; then say "處理後請再加 --update 執行一次；不加的話，沒更新到的舊版會直接略過。"
+  else say "處理後再執行一次即可，已裝好的會自動略過。"; fi
+else say "${C_GRN}全部完成！${C_0}"; fi
+say ""; say "${C_CYAN}下一步：${C_0}"
+say "  1. 關閉並重新開啟終端機"
+say "  2. 分別執行 claude、codex、agy 完成首次登入"
+say "  3. 要同步 Claude 設定：bash 新電腦同步.sh"
+[ $FAILED -eq 0 ]
