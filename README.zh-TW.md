@@ -34,13 +34,15 @@ bash 安裝開發環境.sh
 bash 安裝開發環境.sh --update
 ```
 
-完成後重新開啟終端機，分別執行 `claude`、`codex`、`agy` 登入。若有失敗或逾時，請查看結果表與畫面上的紀錄檔路徑。更新失敗時請保留更新參數重試。
+完成後重新開啟終端機，分別執行 `claude`、`codex`、`agy` 登入，再到 Claude Code 輸入 `/mcp` 完成需要登入的 MCP。若有失敗或逾時，請查看結果表與畫面上的紀錄檔路徑。更新失敗時請保留更新參數重試。
 
 | 平台 | 安裝項目與影響 |
 | --- | --- |
 | 兩者都有 | Git、GitHub CLI、Node.js LTS、Python、uv、markdown、pypdf、PySide6、Claude Code、Codex CLI、Antigravity CLI |
 | Windows | PowerShell 7、VS Code、Claude Desktop、WSL 和 Ubuntu。可加 `-SkipWsl` 略過 WSL。程式會視需要補裝 winget。若無群組原則管理，且原本是 Restricted 或 AllSigned，會將使用者的執行原則設為 RemoteSigned。 |
 | Linux | 支援 x86_64、arm64。VS Code 和 Claude Desktop 只在有桌面且非 WSL 時安裝。amd64 會另裝 Google Chrome 供 Playwright 使用。 |
+
+安裝的最後一步會分別替 Claude Code、Codex 和 Antigravity 接上 Context7、Playwright 和 GitHub MCP，只補缺少的，已有的設定不會更動，結果表會列出每個工具有沒有接上。Claude Code 用官方外掛安裝，外掛內的 skill 會一起裝好。這三個工具的 skill 各自獨立，不會共用。Windows 可加 `-SkipMcp`，Linux 可加 `--skip mcp` 略過。GitHub MCP 需要權杖，程式會先詢問，可以拒絕。Windows 會把 GitHub CLI 的權杖存成使用者環境變數，還沒登入時會先開瀏覽器登入。Linux 只在 shell 啟動檔寫入一行，每次開終端機時向 GitHub CLI 取得。若啟用，同一 Windows 使用者或該 Linux 終端機啟動的其他程式也能讀取權杖。
 
 Windows 預設保留現有 Python。首次安裝或加 `-Update` 會以 Python 3.14 為目標，確認可用後可能移除舊的 Python Launcher。舊版 Python 會留著，已裝的套件不會自動搬移。Linux 使用系統 Python 3，套件安裝在 `~/.venvs/ai`，使用前請執行 `source ~/.venvs/ai/bin/activate`。
 
@@ -54,7 +56,7 @@ Windows 預設保留現有 Python。首次安裝或加 `-Update` 會以 Python 3
 4. 確認會被覆蓋的檔案。程式會將衝突檔案備份到 `~/.claude` 旁邊，網址和身分存入這個設定庫的本機 Git 設定。有 Node.js 時，會將 `cleanupPeriodDays` 設為 3650 天。若需修改既有設定檔，會先在設定庫外備份。
 5. 日後跑同一支同步腳本，會提交已追蹤檔案的修改與刪除，以及手動暫存的新檔，接著整合 `origin/main` 並上傳待推送的提交。建議先用 `git -C ~/.claude status --short` 核對。新檔請逐一用 `git add` 指定。若發生衝突，請先處理再重試。
 
-同步時會嘗試分別替 Claude Code、Codex 和 Antigravity 註冊 Context7、Playwright 和 GitHub MCP。部分服務仍需登入。Claude 的 skill 不會共用給其他工具。Windows 可加 `-SkipMcp`，Linux 可加 `--skip-mcp` 略過。GitHub 權杖設定可以拒絕。若啟用，同一 Windows 使用者或該 Linux 終端機啟動的其他程式也能讀取權杖。
+同步只處理設定庫。MCP 由「安裝開發環境」設定。放在設定庫 `skills/` 裡的 Claude skill 會跟著同步，新增的 skill 要先用 `git add` 加入。
 
 自動執行可透過 `AISETUP_REPO_URL`、`AISETUP_GIT_NAME`、`AISETUP_GIT_EMAIL` 提供缺少的資料。`AISETUP_CONFIG_DIR` 可變更設定目錄。`-Yes` 或 `--yes` 會在備份後直接覆蓋。Windows 可加 `-UseRepoScripts` 使用設定庫內的 `sync.ps1` 和 `check.ps1`。請先檢查內容，這些腳本會自行決定執行動作及上傳範圍。
 
@@ -62,4 +64,4 @@ Windows 預設保留現有 Python。首次安裝或加 `-Update` 會以 Python 3
 
 在 Windows 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\Build.ps1`。建置會使用 ps2exe 模組，若缺少會在使用者範圍安裝。四個 ZIP 和校驗檔會放在 `dist`。Linux 也可以直接使用 `Linux/` 裡的腳本。
 
-Windows 執行 `python tests/sync_smoke.py`，Linux 執行 `python3 tests/sync_smoke.py`。測試使用暫存本機設定庫，會略過 MCP，不會安裝軟體或推送到 GitHub。
+Windows 執行 `python tests/sync_smoke.py`，Linux 執行 `python3 tests/sync_smoke.py`。測試使用暫存本機設定庫，不會安裝軟體或推送到 GitHub。

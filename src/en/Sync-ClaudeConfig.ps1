@@ -4,7 +4,6 @@
 param(
     [switch]$Yes,
     [switch]$NoPause,
-    [switch]$SkipMcp,
     [switch]$UseRepoScripts,
     [string]$ConfigDir = $(if ($env:AISETUP_CONFIG_DIR) { $env:AISETUP_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }),
     [string]$RepoUrl   = $env:AISETUP_REPO_URL,
@@ -91,96 +90,8 @@ function Invoke-Check {
     if ($code -gt 0) { Write-Warn "check.ps1 exited with code $code. Review its output." }
 }
 
-$script:McpNames = @('context7', 'playwright', 'github')
-$script:TokenVar = 'GITHUB_PERSONAL_ACCESS_TOKEN'
-
 function Find-Command([string]$Name) {
     return (Get-Command "$Name.exe", "$Name.cmd" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-}
-
-function Add-ClaudeMcp {
-    $claude = Find-Command 'claude'
-    if (-not $claude) { Write-Warn "Claude Code is missing. Skipping."; return }
-    $have = (& $claude plugin list 2>$null | Out-String)
-    $todo = @($script:McpNames | Where-Object { $have -notmatch [regex]::Escape("$_@") })
-    if ($todo.Count -eq 0) { Write-Ok "Claude Code already has $($script:McpNames -join ', ')"; return }
-    if ((& $claude plugin marketplace list 2>$null | Out-String) -notmatch 'claude-plugins-official') {
-        & $claude plugin marketplace add anthropics/claude-plugins-official | Out-Null
-    }
-    foreach ($n in $todo) {
-        & $claude plugin install "$n@claude-plugins-official" --scope user | Out-Null
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Claude Code configured $n" } else { Write-Fail "Claude Code could not configure $n" }
-    }
-}
-
-function Add-CodexMcp {
-    if (-not (Find-Command 'codex')) { Write-Warn "Codex is missing. Skipping."; return }
-    $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
-    $file = Join-Path $codexHome 'config.toml'
-    $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { '' }
-    $block = @{
-        context7   = "[mcp_servers.context7]`nurl = `"https://mcp.context7.com/mcp`"`n"
-        playwright = "[mcp_servers.playwright]`ncommand = `"cmd`"`nargs = [`"/d`", `"/c`", `"npx`", `"-y`", `"@playwright/mcp@latest`", `"--browser`", `"msedge`", `"--isolated`", `"--headless`"]`n"
-        github     = "[mcp_servers.github]`nurl = `"https://api.githubcopilot.com/mcp/`"`nbearer_token_env_var = `"$script:TokenVar`"`n"
-    }
-    $todo = @($script:McpNames | Where-Object { $text -notmatch ('(?m)^\s*\[mcp_servers\."?' + $_ + '"?\]') })
-    if ($todo.Count -eq 0) { Write-Ok "Codex already has $($script:McpNames -join ', ')"; return }
-    try {
-        New-Item -ItemType Directory -Path $codexHome -Force -ErrorAction Stop | Out-Null
-        if ($text) { Copy-Item -LiteralPath $file -Destination ("{0}.bak-{1}" -f $file, (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force -ErrorAction Stop }
-        $new = $text
-        if ($new -and -not $new.EndsWith("`n")) { $new += "`n" }
-        foreach ($n in $todo) { $new += "`n" + $block[$n] }
-        [IO.File]::WriteAllText($file, $new, (New-Object Text.UTF8Encoding $false))
-        & (Find-Command 'codex') mcp list 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            if ($text) { [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false)) } else { Remove-Item -LiteralPath $file -Force }
-            Write-Fail "Codex could not read the new configuration. Restored the original."
-            return
-        }
-        Write-Ok "Codex configured $($todo -join ', ')"
-    } catch { Write-Fail "Codex could not write the configuration. $($_.Exception.Message)" }
-}
-
-function Add-AgyMcp {
-    $agy = Find-Command 'agy'
-    if (-not $agy) { Write-Warn "Antigravity is missing. Skipping."; return }
-    $have = (& $agy mcp list 2>$null | Out-String)
-    $todo = @($script:McpNames | Where-Object { $have -notmatch ('(?m)^\s*' + $_ + '\s') })
-    if ($todo.Count -eq 0) { Write-Ok "Antigravity already has $($script:McpNames -join ', ')"; return }
-    foreach ($n in $todo) {
-        switch ($n) {
-            'context7'   { & $agy mcp add context7 'https://mcp.context7.com/mcp' | Out-Null }
-            'playwright' { & $agy mcp add playwright '--' cmd /d /c npx -y '@playwright/mcp@latest' --browser msedge --isolated --headless | Out-Null }
-            'github'     { & $agy mcp add github '--' cmd /d /c npx -y mcp-remote 'https://api.githubcopilot.com/mcp/' --header ('Authorization:Bearer ${' + $script:TokenVar + '}') | Out-Null }
-        }
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Antigravity configured $n" } else { Write-Fail "Antigravity could not configure $n" }
-    }
-}
-
-function Set-GitHubToken {
-    if ([Environment]::GetEnvironmentVariable($script:TokenVar, 'User') -or [Environment]::GetEnvironmentVariable($script:TokenVar, 'Machine')) {
-        Write-Ok "GitHub MCP token already configured"; return
-    }
-    Write-Warn "GitHub MCP needs a token. None is configured."
-    if ($Yes -or -not (Find-Command 'gh')) { Write-Info "Run again interactively with GitHub CLI installed to configure the token."; return }
-    Write-Info "You can save your GitHub CLI token in the user environment variable $script:TokenVar."
-    Write-Info "Any program running under this Windows account could use your GitHub permissions."
-    if ((Read-Host "    Enter Y to enable this or any other key to skip") -notmatch '^[Yy]') { Write-Info "Skipped. Other MCP servers are unaffected."; return }
-    $token = [string](& gh.exe auth token --hostname github.com 2>$null | Select-Object -First 1)
-    if (-not $token) { Write-Fail "Token unavailable. Run gh auth login first."; return }
-    [Environment]::SetEnvironmentVariable($script:TokenVar, $token.Trim(), 'User')
-    Write-Ok "Configured. Restart your terminal and AI tools."
-}
-
-function Invoke-Mcp {
-    if ($SkipMcp) { return }
-    Write-Step "Configure MCP servers"
-    if (-not (Find-Command 'npx')) { Write-Warn "Playwright and GitHub on Antigravity require npx. Run Install-DevEnv.cmd" }
-    Add-ClaudeMcp
-    Add-CodexMcp
-    Add-AgyMcp
-    Set-GitHubToken
 }
 
 function Stop-Sync([string]$Text) { Write-Fail $Text; Exit-Script 1 }
@@ -282,7 +193,6 @@ if ($hasHead) {
     }
     Write-Ok "Sync complete."
     Invoke-Check
-    Invoke-Mcp
     Exit-Script 0
 }
 
@@ -338,6 +248,5 @@ Write-Ok "Settings applied."
 if (-not (Test-CredentialSafe)) { Exit-Script 1 }
 Set-Retention
 Invoke-Check
-Invoke-Mcp
-Write-Info "Done. Check your settings in Claude Code and use /mcp to sign in as needed."
+Write-Info "Done. Check your settings in Claude Code."
 Exit-Script 0

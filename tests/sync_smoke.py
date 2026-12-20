@@ -27,10 +27,10 @@ def check(script, base):
     if WINDOWS:
         launcher = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                     "-File", str(script)] if script.suffix == ".ps1" else [str(script)]
-        launcher += ["-NoPause", "-SkipMcp"]
+        launcher += ["-NoPause"]
         yes = "-Yes"
     else:
-        launcher = ["bash", str(script), "--skip-mcp"]
+        launcher = ["bash", str(script)]
         yes = "--yes"
 
     def execute(args, *, ok=True, stdin="", **extra):

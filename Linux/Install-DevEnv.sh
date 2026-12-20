@@ -4,7 +4,7 @@
 # Usage: bash Install-DevEnv.sh [--update] [--skip ITEM] ...
 #   --update           Also update installed tools
 #   --skip ITEM        Repeat this option to omit more than one item:
-#                      git gh node python pypackages uv chrome vscode desktop claude codex agy
+#                      git gh node python pypackages uv chrome vscode desktop claude codex agy mcp
 #   --timeout MINUTES  Limit each step to this many minutes (default 15)
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -159,6 +159,112 @@ i_agy()    {
   return $rc
 }
 
+# ---------------------------------------------------------------- MCP (adds only what is missing; existing settings are left alone)
+MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
+# Configuration commands of the AI tools: input is closed and the wait is capped at 3 minutes, so a tool that stops to ask a question cannot stall the setup. Output stays in $STEPLOG
+# Mask anything that looks like a token before it is written to the log, so a shared log does not leak it
+redact() {
+  local q="'"
+  sed -E -e 's/\b(gh[pousr]_|github_pat_|ctx7sk-|sk-)[A-Za-z0-9_-]{8,}/<redacted>/g' \
+         -e "s/(bearer[[:space:]]+)[^[:space:]\"$q\$][^[:space:]\"$q]*/\\1<redacted>/gI" \
+         -e "s/((token|secret|password|passwd|api[_-]?key)[A-Za-z0-9_]*[\"$q]?[[:space:]]*[=:][[:space:]]*[\"$q]?)[^[:space:]\"$q,\$][^[:space:]\"$q,]*/\\1<redacted>/gI"
+}
+MCP_TIMEOUT=0
+mrun() {
+  local rc; printf '\n--- MCP: %s\n' "$*" >>"$LOG"
+  timeout -k 5 180 "$@" </dev/null >"$STEPLOG" 2>&1; rc=$?
+  # Output is not logged on success (list commands print the existing configuration); on failure it is logged with tokens masked
+  if [ $rc -eq 0 ]; then echo ok >>"$LOG"; else { echo "rc=$rc"; redact <"$STEPLOG"; } >>"$LOG"; fi
+  MCP_TIMEOUT=0; FAIL_STATUS='Failed'
+  if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then MCP_TIMEOUT=1; FAIL_STATUS='Timeout'; fi
+  return $rc
+}
+# One result row per tool: mcp_result NAME "wanted" "not added" FAIL_STATUS. Any server that was not added makes it a failure
+mcp_result() {
+  if [ -n "$3" ]; then result "$1" "$4" "Not added: $3"; else result "$1" 'Installed' "$2"; fi
+}
+ask() { local r; read -r -p "    $1" r; case "$r" in [Yy]*) return 0 ;; *) return 1 ;; esac; }
+
+add_claude_mcp() {
+  # Claude Code: use the plugins from the official marketplace, which install the MCP server together with the skills in the plugin
+  local name='MCP (Claude Code)' n todo=() bad=() stop=0 st='Failed'
+  have claude || { warn "Claude Code is not installed. Skipping."; result "$name" 'Skipped' ''; return; }
+  mrun claude plugin list || { fail "Claude Code: could not read the plugin list"; result "$name" "$FAIL_STATUS" ''; return; }
+  for n in "${MCPS[@]}"; do grep -q "$n@" "$STEPLOG" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Claude Code already has ${MCPS[*]}"; result "$name" 'Existing' "${MCPS[*]}"; return; }
+  mrun claude plugin marketplace list
+  if ! grep -q claude-plugins-official "$STEPLOG"; then
+    mrun claude plugin marketplace add anthropics/claude-plugins-official
+    [ $MCP_TIMEOUT -eq 1 ] && { stop=1; st="$FAIL_STATUS"; }
+  fi
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    if mrun claude plugin install "$n@claude-plugins-official" --scope user; then ok "Claude Code: added $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Claude Code: could not add $n"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+add_codex_mcp() {
+  local name='MCP (Codex)' dir="${CODEX_HOME:-$HOME/.codex}" file n todo=() bak=''
+  have codex || { warn "Codex is not installed. Skipping."; result "$name" 'Skipped' ''; return; }
+  file="$dir/config.toml"; mkdir -p "$dir"
+  # Make sure codex can read the existing file first; if it cannot, leave it alone and do not report it as already configured
+  if [ -s "$file" ] && ! mrun codex mcp list; then fail "Codex cannot read its existing configuration. Nothing was changed: $file"; result "$name" "$FAIL_STATUS" 'Configuration unreadable'; return; fi
+  for n in "${MCPS[@]}"; do grep -qsE "^[[:space:]]*\[mcp_servers\.\"?$n\"?\]" "$file" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Codex already has ${MCPS[*]}"; result "$name" 'Existing' "${MCPS[*]}"; return; }
+  if [ -f "$file" ]; then bak="$file.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$file" "$bak" || { fail "Codex: could not back up the configuration. Skipping."; mcp_result "$name" "${todo[*]}" "${todo[*]}" 'Failed'; return; }; fi
+  for n in "${todo[@]}"; do
+    case "$n" in
+      context7)   printf '\n[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n' ;;
+      playwright) printf '\n[mcp_servers.playwright]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@latest", "--browser", "chrome", "--isolated", "--headless"]\n' ;;
+      github)     printf '\n[mcp_servers.github]\nurl = "https://api.githubcopilot.com/mcp/"\nbearer_token_env_var = "%s"\n' "$TOKEN_VAR" ;;
+    esac >>"$file"
+  done
+  # Ask codex to read the new file once; restore the original if it cannot
+  if mrun codex mcp list; then ok "Codex: added ${todo[*]}"; mcp_result "$name" "${todo[*]}" '' ''
+  else
+    if [ -n "$bak" ]; then cp -p "$bak" "$file"; else rm -f "$file"; fi
+    fail "Codex could not read the new configuration. Restored the original."; mcp_result "$name" "${todo[*]}" "${todo[*]}" "$FAIL_STATUS"
+  fi
+}
+
+add_agy_mcp() {
+  local name='MCP (Antigravity)' n todo=() bad=() stop=0 st='Failed'
+  have agy || { warn "Antigravity is not installed. Skipping."; result "$name" 'Skipped' ''; return; }
+  mrun agy mcp list || { fail "Antigravity: could not read the MCP list"; result "$name" "$FAIL_STATUS" ''; return; }
+  for n in "${MCPS[@]}"; do grep -qE "^[[:space:]]*$n[[:space:]]" "$STEPLOG" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Antigravity already has ${MCPS[*]}"; result "$name" 'Existing' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   mrun agy mcp add context7 https://mcp.context7.com/mcp ;;
+      playwright) mrun agy mcp add playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     mrun agy mcp add github -- npx -y mcp-remote https://api.githubcopilot.com/mcp/ --header "Authorization:Bearer \${$TOKEN_VAR}" ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Antigravity: added $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Antigravity: could not add $n"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+set_github_token() {
+  # GitHub MCP needs a token. Only a line that asks gh for it at shell startup is written; the token itself is never stored
+  local name='GitHub MCP token' rc rcs=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && rcs+=("$HOME/.zshrc")
+  if [ -n "${!TOKEN_VAR:-}" ] || grep -qs "$TOKEN_VAR" "${rcs[@]}"; then ok "GitHub MCP token already configured"; result "$name" 'Existing' ''; return; fi
+  warn "GitHub MCP needs a token. None is configured."
+  if ! have gh || [ ! -t 0 ]; then info "Other MCP servers are unaffected. Run this file again in a terminal to configure the token."; result "$name" 'Skipped' 'Run again to configure'; return; fi
+  info "Your shell can load the token from GitHub CLI each time it starts."
+  info "Every program in that shell can use the token with your GitHub permissions."
+  ask "Enter Y to enable this or any other key to skip: " || { info "Skipped. Other MCP servers are unaffected."; result "$name" 'Skipped' 'Run again to configure'; return; }
+  for rc in "${rcs[@]}"; do
+    printf '\n# AISetup GitHub MCP token from GitHub CLI\ncommand -v gh >/dev/null 2>&1 && export %s="$(gh auth token 2>/dev/null)"\n' "$TOKEN_VAR" >>"$rc"
+  done
+  ok "Configured. Restart your terminal."
+  gh auth status --hostname github.com >/dev/null 2>&1 </dev/null || warn "GitHub CLI is not signed in. Run gh auth login, then restart your terminal to load the token."
+  result "$name" 'Installed' ''
+}
+
 say "${C_MAG}============================================================${C_0}"
 say "${C_MAG}  AI development environment setup for Linux${C_0}"
 say "${C_MAG}============================================================${C_0}"
@@ -237,6 +343,13 @@ want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
 
+if want mcp; then
+  step "Configure MCP servers (context7, playwright, github)"
+  hash -r
+  have npx || warn "Node.js is missing. Playwright, and GitHub on Antigravity, will not start without it"
+  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
+fi
+
 step "PATH"
 RCS=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && RCS+=("$HOME/.zshrc")
 for rc in "${RCS[@]}"; do
@@ -258,5 +371,6 @@ else say "${C_GRN}All done!${C_0}"; fi
 say ""; say "${C_CYAN}Next steps${C_0}"
 say "  1. Restart your terminal."
 say "  2. Run claude, codex and agy to sign in."
-say "  3. Optional Claude settings sync - bash Sync-ClaudeConfig.sh"
+say "  3. In Claude Code, run /mcp to sign in to the MCP servers that need it."
+say "  4. Optional Claude settings sync - bash Sync-ClaudeConfig.sh"
 [ $FAILED -eq 0 ]

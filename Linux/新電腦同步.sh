@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# 新電腦同步（Linux）：把 GitHub 上的 Claude 設定接到 ~/.claude，並接上 MCP
+# 新電腦同步（Linux）：把 GitHub 上的 Claude 設定接到 ~/.claude
 #
-# 用法：bash 新電腦同步.sh [--yes] [--skip-mcp]
+# 用法：bash 新電腦同步.sh [--yes]
 #   --yes       覆蓋前不詢問（仍會備份）
-#   --skip-mcp  不接 MCP
+# MCP 由「安裝開發環境.sh」設定。
 # 首次執行請輸入自己的私人設定庫、Git 名稱和電子郵件。也可設定
 # AISETUP_REPO_URL、AISETUP_GIT_NAME、AISETUP_GIT_EMAIL 和 AISETUP_CONFIG_DIR。
 set -u
 
-YES=0; SKIP_MCP=0
+YES=0
 for a in "$@"; do
   case "$a" in
-    --yes) YES=1 ;; --skip-mcp) SKIP_MCP=1 ;;
+    --yes) YES=1 ;;
     -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) echo "不認得的參數：$a（用 --help 看說明）"; exit 2 ;;
   esac
@@ -21,7 +21,6 @@ CONFIG_DIR="${AISETUP_CONFIG_DIR:-$HOME/.claude}"
 REPO_URL="${AISETUP_REPO_URL:-}"
 GIT_NAME="${AISETUP_GIT_NAME:-}"
 GIT_EMAIL="${AISETUP_GIT_EMAIL:-}"
-MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
 
 if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then echo "請不要用 sudo 執行。"; exit 1; fi
 # WSL 會接進 Windows 的 PATH，先拿掉，避免用到 Windows 的 codex、gh
@@ -93,71 +92,6 @@ check() {
   if grep -qsiE 'powershell|pwsh|\.ps1|[a-z]:\\\\' "$CONFIG_DIR/settings.json"; then
     warn "settings.json 裡有 Windows 專用的設定（例如 PowerShell hook），在 Linux 可能會出錯"
   fi
-}
-
-add_claude_mcp() {
-  have claude || { warn "Claude Code：還沒安裝，略過"; return; }
-  local n todo=() list; list="$(claude plugin list 2>/dev/null)"
-  for n in "${MCPS[@]}"; do grep -q "$n@" <<<"$list" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Claude Code：已經有 ${MCPS[*]}"; return; }
-  claude plugin marketplace list 2>/dev/null | grep -q claude-plugins-official || claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 </dev/null
-  for n in "${todo[@]}"; do
-    if claude plugin install "$n@claude-plugins-official" --scope user >/dev/null 2>&1 </dev/null; then ok "Claude Code：已接上 $n"; else fail "Claude Code：$n 沒有接上"; fi
-  done
-}
-
-add_codex_mcp() {
-  have codex || { warn "Codex：還沒安裝，略過"; return; }
-  local dir="${CODEX_HOME:-$HOME/.codex}" file n todo=() bak=''
-  file="$dir/config.toml"; mkdir -p "$dir"
-  for n in "${MCPS[@]}"; do grep -qsE "^[[:space:]]*\[mcp_servers\.\"?$n\"?\]" "$file" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Codex：已經有 ${MCPS[*]}"; return; }
-  if [ -f "$file" ]; then bak="$file.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$file" "$bak" || { fail "Codex：備份設定失敗，略過"; return; }; fi
-  for n in "${todo[@]}"; do
-    case "$n" in
-      context7)   printf '\n[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n' ;;
-      playwright) printf '\n[mcp_servers.playwright]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@latest", "--browser", "chrome", "--isolated", "--headless"]\n' ;;
-      github)     printf '\n[mcp_servers.github]\nurl = "https://api.githubcopilot.com/mcp/"\nbearer_token_env_var = "%s"\n' "$TOKEN_VAR" ;;
-    esac >>"$file"
-  done
-  if codex mcp list >/dev/null 2>&1 </dev/null; then ok "Codex：已接上 ${todo[*]}"
-  else if [ -n "$bak" ]; then cp -p "$bak" "$file"; else rm -f "$file"; fi; fail "Codex：讀不了新的設定，已還原成原本的"; fi
-}
-
-add_agy_mcp() {
-  have agy || { warn "Antigravity：還沒安裝，略過"; return; }
-  local n todo=() list; list="$(agy mcp list 2>/dev/null </dev/null)"
-  for n in "${MCPS[@]}"; do grep -qE "^[[:space:]]*$n[[:space:]]" <<<"$list" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Antigravity：已經有 ${MCPS[*]}"; return; }
-  for n in "${todo[@]}"; do
-    case "$n" in
-      context7)   agy mcp add context7 https://mcp.context7.com/mcp ;;
-      playwright) agy mcp add playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
-      github)     agy mcp add github -- npx -y mcp-remote https://api.githubcopilot.com/mcp/ --header "Authorization:Bearer \${$TOKEN_VAR}" ;;
-    esac >/dev/null 2>&1 </dev/null && ok "Antigravity：已接上 $n" || fail "Antigravity：$n 沒有接上"
-  done
-}
-
-set_github_token() {
-  # github MCP 需要 token。這裡只寫「開終端機時向 gh 拿」，不把 token 本身存進檔案
-  local rc rcs=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && rcs+=("$HOME/.zshrc")
-  if [ -n "${!TOKEN_VAR:-}" ] || grep -qs "$TOKEN_VAR" "${rcs[@]}"; then ok "github MCP 的 token 已經設好"; return; fi
-  warn "github MCP 需要 token，這台還沒設定。"
-  [ $YES -eq 1 ] && { info "再執行一次（不加 --yes）就可以設定。"; return; }
-  info "可以直接用 GitHub CLI 的登入，每次開終端機時自動帶入。"
-  info "在終端機執行的程式都讀得到，權限等同你的 GitHub 登入。"
-  ask "輸入 Y 設定，其他鍵略過：" || { info "已略過，其他 MCP 不受影響。"; return; }
-  for rc in "${rcs[@]}"; do
-    printf '\n# AISetup：github MCP 的 token，取自 GitHub CLI 的登入\ncommand -v gh >/dev/null 2>&1 && export %s="$(gh auth token 2>/dev/null)"\n' "$TOKEN_VAR" >>"$rc"
-  done
-  ok "已設定，重新開啟終端機後生效"
-}
-
-mcp() {
-  [ $SKIP_MCP -eq 1 ] && return
-  step "接上 MCP"
-  have npx || warn "找不到 Node.js，playwright 和 Antigravity 的 github 會無法啟動，請先執行 bash 安裝開發環境.sh"
-  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
 }
 
 # ================================================================ 開始
@@ -233,7 +167,7 @@ if [ "$HAS_HEAD" -eq 1 ]; then
     g push -q origin HEAD:main || stop "上傳失敗"
   fi
   ok "同步完成"
-  check; mcp
+  check
   exit 0
 fi
 
@@ -276,6 +210,6 @@ g checkout -q -f -B main --track origin/main || { fail "拉設定失敗，請看
 ok "設定已套用"
 credential_safe || exit 1
 set_retention
-check; mcp
-info "完成。請開啟 Claude Code 檢查設定，並在 /mcp 完成需要的登入。"
+check
+info "完成。請開啟 Claude Code 檢查設定。"
 exit 0

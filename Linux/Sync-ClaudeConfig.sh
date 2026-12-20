@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Sync your own Claude settings and optionally configure MCP servers.
+# Sync your own Claude settings.
 #
-# Usage: bash Sync-ClaudeConfig.sh [--yes] [--skip-mcp]
+# Usage: bash Sync-ClaudeConfig.sh [--yes]
 #   --yes       Back up and replace files without asking. Provide missing settings below.
-#   --skip-mcp  Skip MCP configuration.
+# MCP servers are configured by Install-DevEnv.sh.
 # First run prompts for your repository and Git identity. Optional environment variables:
 # AISETUP_REPO_URL, AISETUP_GIT_NAME, AISETUP_GIT_EMAIL and AISETUP_CONFIG_DIR.
 set -u
 
-YES=0; SKIP_MCP=0
+YES=0
 for a in "$@"; do
   case "$a" in
-    --yes) YES=1 ;; --skip-mcp) SKIP_MCP=1 ;;
+    --yes) YES=1 ;;
     -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) echo "Unknown option: $a (see --help)"; exit 2 ;;
   esac
@@ -21,7 +21,6 @@ CONFIG_DIR="${AISETUP_CONFIG_DIR:-$HOME/.claude}"
 REPO_URL="${AISETUP_REPO_URL:-}"
 GIT_NAME="${AISETUP_GIT_NAME:-}"
 GIT_EMAIL="${AISETUP_GIT_EMAIL:-}"
-MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
 
 if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then echo "Run this as a regular user without sudo."; exit 1; fi
 PATH="$HOME/.local/bin:$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)"; export PATH
@@ -89,70 +88,6 @@ check() {
   if grep -qsiE 'powershell|pwsh|\.ps1|[a-z]:\\\\' "$CONFIG_DIR/settings.json"; then
     warn "Review Windows settings and PowerShell hooks in settings.json for Linux compatibility."
   fi
-}
-
-add_claude_mcp() {
-  have claude || { warn "Claude Code is missing. Skipping."; return; }
-  local n todo=() list; list="$(claude plugin list 2>/dev/null)"
-  for n in "${MCPS[@]}"; do grep -q "$n@" <<<"$list" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Claude Code already has ${MCPS[*]}"; return; }
-  claude plugin marketplace list 2>/dev/null | grep -q claude-plugins-official || claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 </dev/null
-  for n in "${todo[@]}"; do
-    if claude plugin install "$n@claude-plugins-official" --scope user >/dev/null 2>&1 </dev/null; then ok "Claude Code configured $n"; else fail "Claude Code could not configure $n"; fi
-  done
-}
-
-add_codex_mcp() {
-  have codex || { warn "Codex is missing. Skipping."; return; }
-  local dir="${CODEX_HOME:-$HOME/.codex}" file n todo=() bak=''
-  file="$dir/config.toml"; mkdir -p "$dir"
-  for n in "${MCPS[@]}"; do grep -qsE "^[[:space:]]*\[mcp_servers\.\"?$n\"?\]" "$file" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Codex already has ${MCPS[*]}"; return; }
-  if [ -f "$file" ]; then bak="$file.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$file" "$bak" || { fail "Codex backup failed. Skipping."; return; }; fi
-  for n in "${todo[@]}"; do
-    case "$n" in
-      context7)   printf '\n[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n' ;;
-      playwright) printf '\n[mcp_servers.playwright]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@latest", "--browser", "chrome", "--isolated", "--headless"]\n' ;;
-      github)     printf '\n[mcp_servers.github]\nurl = "https://api.githubcopilot.com/mcp/"\nbearer_token_env_var = "%s"\n' "$TOKEN_VAR" ;;
-    esac >>"$file"
-  done
-  if codex mcp list >/dev/null 2>&1 </dev/null; then ok "Codex configured ${todo[*]}"
-  else if [ -n "$bak" ]; then cp -p "$bak" "$file"; else rm -f "$file"; fi; fail "Codex could not read the new configuration. Restored the original."; fi
-}
-
-add_agy_mcp() {
-  have agy || { warn "Antigravity is missing. Skipping."; return; }
-  local n todo=() list; list="$(agy mcp list 2>/dev/null </dev/null)"
-  for n in "${MCPS[@]}"; do grep -qE "^[[:space:]]*$n[[:space:]]" <<<"$list" || todo+=("$n"); done
-  [ ${#todo[@]} -eq 0 ] && { ok "Antigravity already has ${MCPS[*]}"; return; }
-  for n in "${todo[@]}"; do
-    case "$n" in
-      context7)   agy mcp add context7 https://mcp.context7.com/mcp ;;
-      playwright) agy mcp add playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
-      github)     agy mcp add github -- npx -y mcp-remote https://api.githubcopilot.com/mcp/ --header "Authorization:Bearer \${$TOKEN_VAR}" ;;
-    esac >/dev/null 2>&1 </dev/null && ok "Antigravity configured $n" || fail "Antigravity could not configure $n"
-  done
-}
-
-set_github_token() {
-  local rc rcs=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && rcs+=("$HOME/.zshrc")
-  if [ -n "${!TOKEN_VAR:-}" ] || grep -qs "$TOKEN_VAR" "${rcs[@]}"; then ok "GitHub MCP token already configured"; return; fi
-  warn "GitHub MCP needs a token. None is configured."
-  [ $YES -eq 1 ] && { info "Run again without --yes for interactive setup."; return; }
-  info "Your shell can load the token from GitHub CLI each time it starts."
-  info "Every program in that shell can use the token with your GitHub permissions."
-  ask "Enter Y to enable this or any other key to skip: " || { info "Skipped. Other MCP servers are unaffected."; return; }
-  for rc in "${rcs[@]}"; do
-    printf '\n# AISetup GitHub MCP token from GitHub CLI\ncommand -v gh >/dev/null 2>&1 && export %s="$(gh auth token 2>/dev/null)"\n' "$TOKEN_VAR" >>"$rc"
-  done
-  ok "Configured. Restart your terminal."
-}
-
-mcp() {
-  [ $SKIP_MCP -eq 1 ] && return
-  step "Configure MCP servers"
-  have npx || warn "Playwright and GitHub on Antigravity require npx. Run bash Install-DevEnv.sh"
-  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
 }
 
 printf '\e[35m============================================================\n  Sync Claude settings on Linux\n============================================================\e[0m\n'
@@ -226,7 +161,7 @@ if [ "$HAS_HEAD" -eq 1 ]; then
     g push -q origin HEAD:main || stop "Push failed."
   fi
   ok "Sync complete."
-  check; mcp
+  check
   exit 0
 fi
 
@@ -268,6 +203,6 @@ g checkout -q -f -B main --track origin/main || { fail "Checkout failed. Review 
 ok "Settings applied."
 credential_safe || exit 1
 set_retention
-check; mcp
-info "Done. Check your settings in Claude Code and use /mcp to sign in as needed."
+check
+info "Done. Check your settings in Claude Code."
 exit 0

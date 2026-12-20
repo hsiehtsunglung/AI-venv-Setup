@@ -3,6 +3,7 @@
 .SYNOPSIS
     Fully automated AI development environment setup: Git, GitHub CLI, PowerShell 7, Node.js LTS, Python 3.14
     (official Python Install Manager, with markdown, pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI, OpenAI Codex CLI and Google Antigravity CLI (agy), with automatic PATH setup.
+    It also configures the context7, playwright and github MCP servers for those three AI tools.
 
 .DESCRIPTION
     - Run as the current user; administrator rights are not required (winget shows a UAC prompt by itself
@@ -34,6 +35,7 @@ param(
     [switch]$SkipClaude,
     [switch]$SkipCodex,
     [switch]$SkipAntigravity,
+    [switch]$SkipMcp,
     [switch]$NoPause,         # Do not wait for Enter at the end (for automation)
     [string]$LogDir = $env:TEMP,  # Folder for the log file
     [ValidateRange(1, 240)]
@@ -259,6 +261,7 @@ $script:HintUac     = 'The installers show "User Account Control (UAC)" prompts.
 $script:HintMsiBusy = 'Another installer is stuck in the background (common cause: a previous install was aborted while waiting for UAC). Restart the computer and run this again; installed items are skipped.'
 $script:HintReboot  = 'An installed item needs a restart to finish. Restart the computer and run this again.'
 $script:HintTech    = 'A newer version uses a different installer format and cannot upgrade the old one in place. Remove the old version in Settings > Apps > Installed apps, then run this again.'
+$script:HintToken   = 'GitHub MCP has no token yet. When you need it, run this again and enter Y when asked (requires a GitHub account). Other MCP servers are unaffected.'
 
 function Get-WingetErrorText([int]$Code) {
     # Common winget exit codes (https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md)
@@ -470,6 +473,174 @@ function Find-UbuntuDistro {
     Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
         ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DistributionName } |
         Where-Object { $_ -match '^Ubuntu' } | Select-Object -First 1
+}
+
+# ---------------------------------------------------------------- MCP (adds only what is missing; existing settings are left alone)
+$McpNames          = @('context7', 'playwright', 'github')
+$McpTokenVar       = 'GITHUB_PERSONAL_ACCESS_TOKEN'
+$McpTimeoutSeconds = 180
+
+function Hide-Secret([string]$Text) {
+    # Mask anything that looks like a token before it is written to the log, so a shared log does not leak it
+    $t = $Text -replace '\b(gh[pousr]_|github_pat_|ctx7sk-|sk-)[A-Za-z0-9_\-]{8,}', '<redacted>'
+    $t = $t -replace '(?i)(bearer\s+)(?!\$\{)[^\s"'']+', '$1<redacted>'
+    return ($t -replace '(?i)((?:token|secret|password|passwd|api[_-]?key)\w*["'']?\s*[=:]\s*["'']?)(?!\$\{)[^\s"'',]+', '$1<redacted>')
+}
+
+function Invoke-McpCommand([string]$Exe, [string[]]$ArgumentList) {
+    # Run a configuration command of an AI tool and capture its output. Input is closed and the wait is capped at 3 minutes, so a tool that stops to ask a question cannot stall the whole setup
+    $script:LastTimedOut = $false
+    $argLine = (@($ArgumentList) | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    Write-Log "MCP: $Exe $argLine"
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe; $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    try { $p = [Diagnostics.Process]::Start($psi) } catch { Write-Log "MCP: $($_.Exception.Message)"; return [pscustomobject]@{ Code = -1; Output = '' } }
+    $p.StandardInput.Close()
+    $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($McpTimeoutSeconds * 1000)) {
+        $script:LastTimedOut = $true
+        & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
+        Write-Log "MCP: timed out after $McpTimeoutSeconds s"
+        return [pscustomobject]@{ Code = $script:TimeoutExitCode; Output = '' }
+    }
+    # A background process started by the tool may still hold the output pipe, so reading the output is time-limited too
+    $text = if ($out.Wait(5000)) { [string]$out.Result } else { '' }
+    $errText = if ($err.Wait(1000)) { [string]$err.Result } else { '' }
+    Write-Log "MCP: exit $($p.ExitCode)"
+    # Output is not logged on success (list commands print the existing configuration); on failure it is logged with tokens masked
+    if ($p.ExitCode -ne 0) { Write-Log ("MCP output: " + (Hide-Secret ("$text`n$errText").Trim())) }
+    return [pscustomobject]@{ Code = [int]$p.ExitCode; Output = $text }
+}
+
+function Add-McpResult([string]$Name, [string[]]$Todo, [string[]]$Bad, [string]$FailStatus) {
+    # One row per tool in the result table; any server that was not added makes the row a failure and is listed
+    if ($Bad.Count -gt 0) { Add-Result $Name $FailStatus ("Not added: " + ($Bad -join ', ')) '' }
+    else { Add-Result $Name $StInstalled ($Todo -join ', ') '' }
+}
+
+function Add-ClaudeMcp {
+    # Claude Code: use the plugins from the official marketplace, which install the MCP server together with the skills in the plugin
+    $name = 'MCP (Claude Code)'
+    $claude = Find-Tool 'claude' @((Join-Path $env:USERPROFILE '.local\bin\claude.exe'))
+    if (-not $claude) { Write-Warn "Claude Code is not installed. Skipping."; Add-Result $name 'Skipped' '' ''; return }
+    $list = Invoke-McpCommand $claude @('plugin', 'list')
+    if ($list.Code -ne 0) { Write-Fail "Claude Code: could not read the plugin list"; Add-Result $name (Get-FailStatus) '' ''; return }
+    $todo = @($McpNames | Where-Object { $list.Output -notmatch [regex]::Escape("$_@") })
+    if ($todo.Count -eq 0) { Write-Ok "Claude Code already has $($McpNames -join ', ')"; Add-Result $name $StExisting ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    $market = Invoke-McpCommand $claude @('plugin', 'marketplace', 'list')
+    if ($market.Output -notmatch 'claude-plugins-official') {
+        [void](Invoke-McpCommand $claude @('plugin', 'marketplace', 'add', 'anthropics/claude-plugins-official'))
+        if ($script:LastTimedOut) { $stop = $true; $failStatus = Get-FailStatus }
+    }
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $r = Invoke-McpCommand $claude @('plugin', 'install', "$n@claude-plugins-official", '--scope', 'user')
+        if ($r.Code -eq 0) { Write-Ok "Claude Code: added $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Claude Code: could not add $n" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
+function Add-CodexMcp {
+    $name = 'MCP (Codex)'
+    $codex = Find-Tool 'codex' @((Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin\codex.exe'))
+    if (-not $codex) { Write-Warn "Codex is not installed. Skipping."; Add-Result $name 'Skipped' '' ''; return }
+    $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $file = Join-Path $codexHome 'config.toml'
+    $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { '' }
+    $block = @{
+        context7   = "[mcp_servers.context7]`nurl = `"https://mcp.context7.com/mcp`"`n"
+        playwright = "[mcp_servers.playwright]`ncommand = `"cmd`"`nargs = [`"/d`", `"/c`", `"npx`", `"-y`", `"@playwright/mcp@latest`", `"--browser`", `"msedge`", `"--isolated`", `"--headless`"]`n"
+        github     = "[mcp_servers.github]`nurl = `"https://api.githubcopilot.com/mcp/`"`nbearer_token_env_var = `"$McpTokenVar`"`n"
+    }
+    if ($text) {
+        # Make sure codex can read the existing file first; if it cannot, leave it alone and do not report it as already configured
+        $pre = Invoke-McpCommand $codex @('mcp', 'list')
+        if ($pre.Code -ne 0) { Write-Fail "Codex cannot read its existing configuration. Nothing was changed: $file"; Add-Result $name (Get-FailStatus) 'Configuration unreadable' ''; return }
+    }
+    $todo = @($McpNames | Where-Object { $text -notmatch ('(?m)^\s*\[mcp_servers\."?' + $_ + '"?\]') })
+    if ($todo.Count -eq 0) { Write-Ok "Codex already has $($McpNames -join ', ')"; Add-Result $name $StExisting ($McpNames -join ', ') ''; return }
+    try {
+        New-Item -ItemType Directory -Path $codexHome -Force -ErrorAction Stop | Out-Null
+        if ($text) { Copy-Item -LiteralPath $file -Destination ("{0}.bak-{1}" -f $file, (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force -ErrorAction Stop }
+        $new = $text
+        if ($new -and -not $new.EndsWith("`n")) { $new += "`n" }
+        foreach ($n in $todo) { $new += "`n" + $block[$n] }
+        [IO.File]::WriteAllText($file, $new, (New-Object Text.UTF8Encoding $false))
+        # Ask codex to read the new file once; restore the original if it cannot
+        $check = Invoke-McpCommand $codex @('mcp', 'list')
+        if ($check.Code -ne 0) {
+            $failStatus = Get-FailStatus
+            if ($text) { [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false)) } else { Remove-Item -LiteralPath $file -Force }
+            Write-Fail "Codex could not read the new configuration. Restored the original."
+            Add-McpResult $name $todo $todo $failStatus
+            return
+        }
+        Write-Ok "Codex: added $($todo -join ', ')"
+        Add-McpResult $name $todo @() ''
+    } catch {
+        Write-Fail "Codex: could not write the configuration. $($_.Exception.Message)"
+        Add-McpResult $name $todo $todo $StFailed
+    }
+}
+
+function Add-AgyMcp {
+    $name = 'MCP (Antigravity)'
+    $agy = Find-Tool 'agy' @((Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'))
+    if (-not $agy) { Write-Warn "Antigravity is not installed. Skipping."; Add-Result $name 'Skipped' '' ''; return }
+    $list = Invoke-McpCommand $agy @('mcp', 'list')
+    if ($list.Code -ne 0) { Write-Fail "Antigravity: could not read the MCP list"; Add-Result $name (Get-FailStatus) '' ''; return }
+    $todo = @($McpNames | Where-Object { $list.Output -notmatch ('(?m)^\s*' + $_ + '\s') })
+    if ($todo.Count -eq 0) { Write-Ok "Antigravity already has $($McpNames -join ', ')"; Add-Result $name $StExisting ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $a = switch ($n) {
+            'context7'   { @('mcp', 'add', 'context7', 'https://mcp.context7.com/mcp') }
+            'playwright' { @('mcp', 'add', 'playwright', '--', 'cmd', '/d', '/c', 'npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated', '--headless') }
+            'github'     { @('mcp', 'add', 'github', '--', 'cmd', '/d', '/c', 'npx', '-y', 'mcp-remote', 'https://api.githubcopilot.com/mcp/', '--header', ('Authorization:Bearer ${' + $McpTokenVar + '}')) }
+        }
+        $r = Invoke-McpCommand $agy $a
+        if ($r.Code -eq 0) { Write-Ok "Antigravity: added $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Antigravity: could not add $n" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
+function Test-Interactive {
+    # Ask questions only when someone is at the console; never with -NoPause or redirected input
+    try { return (-not $NoPause -and -not [Console]::IsInputRedirected) } catch { return $false }
+}
+
+function Set-McpGitHubToken {
+    # GitHub MCP reads its token from this environment variable; if it is missing, offer to save the GitHub CLI token (signing in first if needed)
+    $name = 'GitHub MCP token'
+    if ([Environment]::GetEnvironmentVariable($McpTokenVar, 'User') -or [Environment]::GetEnvironmentVariable($McpTokenVar, 'Machine')) {
+        Write-Ok "GitHub MCP token is already configured"; Add-Result $name $StExisting '' ''; return
+    }
+    Write-Warn "GitHub MCP needs a token. None is configured."
+    $gh = Find-Tool 'gh' @((Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'))
+    if (-not $gh -or -not (Test-Interactive)) {
+        Write-Info "Other MCP servers are unaffected. Run this file again later to configure the token."; Add-Hint $script:HintToken; Add-Result $name 'Skipped' '' ''; return
+    }
+    & $gh auth status --hostname github.com 2>$null | Out-Null
+    $loggedIn = ($LASTEXITCODE -eq 0)
+    Write-Info "You can save your GitHub CLI (gh) token in the user environment variable $McpTokenVar."
+    Write-Info "Any program running under this Windows account could then use your GitHub permissions."
+    if (-not $loggedIn) { Write-Info "GitHub CLI is not signed in on this computer. After you enter Y, a browser opens so you can sign in." }
+    if ((Read-Host "    Enter Y to enable this or any other key to skip") -notmatch '^[Yy]') {
+        Write-Info "Skipped. Other MCP servers are unaffected."; Add-Hint $script:HintToken; Add-Result $name 'Skipped' '' ''; return
+    }
+    if (-not $loggedIn) { & $gh auth login --hostname github.com --git-protocol https --web }
+    $token = [string](& $gh auth token --hostname github.com 2>$null | Select-Object -First 1)
+    if (-not $token) { Write-Fail "Token unavailable (the GitHub sign-in did not complete)"; Add-Hint $script:HintToken; Add-Result $name $StFailed '' ''; return }
+    [Environment]::SetEnvironmentVariable($McpTokenVar, $token.Trim(), 'User')
+    Write-Ok "Configured. Restart your terminal and AI tools."
+    Add-Result $name $StInstalled '' ''
 }
 
 # ================================================================ Start
@@ -854,6 +1025,17 @@ try {
     Write-Warn "Could not set the execution policy: $($_.Exception.Message)"
 }
 
+# ---------------------------------------------------------------- 12. MCP
+if (-not $SkipMcp) {
+    Write-Step "Configure MCP servers (context7, playwright, github)"
+    Update-SessionPath
+    if (-not (Find-Tool 'npx' @((Join-Path $env:ProgramFiles 'nodejs\npx.cmd')))) { Write-Warn "Node.js is missing. Playwright, and GitHub on Antigravity, will not start without it" }
+    Add-ClaudeMcp
+    Add-CodexMcp
+    Add-AgyMcp
+    Set-McpGitHubToken
+}
+
 # ---------------------------------------------------------------- Finish
 Send-EnvironmentChange
 
@@ -884,6 +1066,7 @@ Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Cyan
 Write-Host "  1. Close and reopen your terminal so the new PATH takes effect"
 Write-Host "  2. Run claude, codex and agy once each to sign in"
+Write-Host "  3. In Claude Code, run /mcp to sign in to the MCP servers that need it"
 Write-Host ""
 
 if (-not $NoPause) { [void](Read-Host "Press Enter to exit") }

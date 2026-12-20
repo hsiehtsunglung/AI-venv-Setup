@@ -4,7 +4,7 @@
 # 用法：bash 安裝開發環境.sh [--update] [--skip 項目] ...
 #   --update        已安裝的工具也更新到最新版
 #   --skip 項目     跳過指定項目，可重複使用：
-#                   git gh node python pypackages uv chrome vscode desktop claude codex agy
+#                   git gh node python pypackages uv chrome vscode desktop claude codex agy mcp
 #   --timeout 分鐘  每個步驟的逾時（預設 15）
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -168,6 +168,112 @@ i_agy()    { # 官方安裝程式偵測到既有檔案就不會重裝，更新�
   return $rc
 }
 
+# ---------------------------------------------------------------- MCP（只補缺少的，不動已經有的設定）
+MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
+# AI 工具的設定指令：輸入直接關閉、最多等 3 分鐘，工具停下來等人回答時不會卡住整個安裝。輸出留在 $STEPLOG
+# 寫進紀錄檔前遮掉看起來像權杖的內容，分享紀錄檔時才不會外洩
+redact() {
+  local q="'"
+  sed -E -e 's/\b(gh[pousr]_|github_pat_|ctx7sk-|sk-)[A-Za-z0-9_-]{8,}/<redacted>/g' \
+         -e "s/(bearer[[:space:]]+)[^[:space:]\"$q\$][^[:space:]\"$q]*/\\1<redacted>/gI" \
+         -e "s/((token|secret|password|passwd|api[_-]?key)[A-Za-z0-9_]*[\"$q]?[[:space:]]*[=:][[:space:]]*[\"$q]?)[^[:space:]\"$q,\$][^[:space:]\"$q,]*/\\1<redacted>/gI"
+}
+MCP_TIMEOUT=0
+mrun() {
+  local rc; printf '\n--- MCP: %s\n' "$*" >>"$LOG"
+  timeout -k 5 180 "$@" </dev/null >"$STEPLOG" 2>&1; rc=$?
+  # 成功時不記錄輸出（清單指令會列出使用者現有的設定）；失敗時才記，並先遮掉權杖
+  if [ $rc -eq 0 ]; then echo ok >>"$LOG"; else { echo "rc=$rc"; redact <"$STEPLOG"; } >>"$LOG"; fi
+  MCP_TIMEOUT=0; FAIL_STATUS='失敗'
+  if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then MCP_TIMEOUT=1; FAIL_STATUS='逾時'; fi
+  return $rc
+}
+# 結果表一個工具一列：mcp_result 名稱 "要接的" "沒接上的" 失敗狀態。有沒接上的就算失敗
+mcp_result() {
+  if [ -n "$3" ]; then result "$1" "$4" "沒接上：$3"; else result "$1" '已安裝' "$2"; fi
+}
+ask() { local r; read -r -p "    $1" r; case "$r" in [Yy]*) return 0 ;; *) return 1 ;; esac; }
+
+add_claude_mcp() {
+  # Claude Code：用官方 marketplace 的外掛，MCP 和外掛內的 skill 會一起裝好
+  local name='MCP (Claude Code)' n todo=() bad=() stop=0 st='失敗'
+  have claude || { warn "Claude Code：還沒安裝，略過"; result "$name" '略過' ''; return; }
+  mrun claude plugin list || { fail "Claude Code：讀不到外掛清單"; result "$name" "$FAIL_STATUS" ''; return; }
+  for n in "${MCPS[@]}"; do grep -q "$n@" "$STEPLOG" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Claude Code：已經有 ${MCPS[*]}"; result "$name" '已存在' "${MCPS[*]}"; return; }
+  mrun claude plugin marketplace list
+  if ! grep -q claude-plugins-official "$STEPLOG"; then
+    mrun claude plugin marketplace add anthropics/claude-plugins-official
+    [ $MCP_TIMEOUT -eq 1 ] && { stop=1; st="$FAIL_STATUS"; }
+  fi
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    if mrun claude plugin install "$n@claude-plugins-official" --scope user; then ok "Claude Code：已接上 $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Claude Code：$n 沒有接上"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+add_codex_mcp() {
+  local name='MCP (Codex)' dir="${CODEX_HOME:-$HOME/.codex}" file n todo=() bak=''
+  have codex || { warn "Codex：還沒安裝，略過"; result "$name" '略過' ''; return; }
+  file="$dir/config.toml"; mkdir -p "$dir"
+  # 先確認 codex 讀得了現有的設定；讀不了就不要動它，也不能當成「已存在」
+  if [ -s "$file" ] && ! mrun codex mcp list; then fail "Codex：讀不了現有的設定檔，沒有更動：$file"; result "$name" "$FAIL_STATUS" '設定檔讀不了'; return; fi
+  for n in "${MCPS[@]}"; do grep -qsE "^[[:space:]]*\[mcp_servers\.\"?$n\"?\]" "$file" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Codex：已經有 ${MCPS[*]}"; result "$name" '已存在' "${MCPS[*]}"; return; }
+  if [ -f "$file" ]; then bak="$file.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$file" "$bak" || { fail "Codex：備份設定失敗，略過"; mcp_result "$name" "${todo[*]}" "${todo[*]}" '失敗'; return; }; fi
+  for n in "${todo[@]}"; do
+    case "$n" in
+      context7)   printf '\n[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n' ;;
+      playwright) printf '\n[mcp_servers.playwright]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@latest", "--browser", "chrome", "--isolated", "--headless"]\n' ;;
+      github)     printf '\n[mcp_servers.github]\nurl = "https://api.githubcopilot.com/mcp/"\nbearer_token_env_var = "%s"\n' "$TOKEN_VAR" ;;
+    esac >>"$file"
+  done
+  # 寫完請 codex 讀一次，讀不了就還原
+  if mrun codex mcp list; then ok "Codex：已接上 ${todo[*]}"; mcp_result "$name" "${todo[*]}" '' ''
+  else
+    if [ -n "$bak" ]; then cp -p "$bak" "$file"; else rm -f "$file"; fi
+    fail "Codex：讀不了新的設定，已還原成原本的"; mcp_result "$name" "${todo[*]}" "${todo[*]}" "$FAIL_STATUS"
+  fi
+}
+
+add_agy_mcp() {
+  local name='MCP (Antigravity)' n todo=() bad=() stop=0 st='失敗'
+  have agy || { warn "Antigravity：還沒安裝，略過"; result "$name" '略過' ''; return; }
+  mrun agy mcp list || { fail "Antigravity：讀不到 MCP 清單"; result "$name" "$FAIL_STATUS" ''; return; }
+  for n in "${MCPS[@]}"; do grep -qE "^[[:space:]]*$n[[:space:]]" "$STEPLOG" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Antigravity：已經有 ${MCPS[*]}"; result "$name" '已存在' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   mrun agy mcp add context7 https://mcp.context7.com/mcp ;;
+      playwright) mrun agy mcp add playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     mrun agy mcp add github -- npx -y mcp-remote https://api.githubcopilot.com/mcp/ --header "Authorization:Bearer \${$TOKEN_VAR}" ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Antigravity：已接上 $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Antigravity：$n 沒有接上"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+set_github_token() {
+  # github MCP 需要 token。這裡只寫「開終端機時向 gh 拿」，不把 token 本身存進檔案
+  local name='GitHub MCP token' rc rcs=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && rcs+=("$HOME/.zshrc")
+  if [ -n "${!TOKEN_VAR:-}" ] || grep -qs "$TOKEN_VAR" "${rcs[@]}"; then ok "github MCP 的 token 已經設好"; result "$name" '已存在' ''; return; fi
+  warn "github MCP 需要 token，這台還沒設定。"
+  if ! have gh || [ ! -t 0 ]; then info "其他 MCP 不受影響。之後在終端機再執行一次這個檔案就可以設定。"; result "$name" '略過' '再執行一次可設定'; return; fi
+  info "可以直接用 GitHub CLI 的登入，每次開終端機時自動帶入。"
+  info "在終端機執行的程式都讀得到，權限等同你的 GitHub 登入。"
+  ask "輸入 Y 設定，其他鍵略過：" || { info "已略過，其他 MCP 不受影響。"; result "$name" '略過' '再執行一次可設定'; return; }
+  for rc in "${rcs[@]}"; do
+    printf '\n# AISetup：github MCP 的 token，取自 GitHub CLI 的登入\ncommand -v gh >/dev/null 2>&1 && export %s="$(gh auth token 2>/dev/null)"\n' "$TOKEN_VAR" >>"$rc"
+  done
+  ok "已設定，重新開啟終端機後生效"
+  gh auth status --hostname github.com >/dev/null 2>&1 </dev/null || warn "GitHub CLI 還沒登入：執行 gh auth login 後，重新開啟終端機才拿得到 token"
+  result "$name" '已安裝' ''
+}
+
 # ================================================================ 開始
 say "${C_MAG}============================================================${C_0}"
 say "${C_MAG}  AI 開發環境自動安裝（Linux）${C_0}"
@@ -250,6 +356,13 @@ want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
 
+if want mcp; then
+  step "接上 MCP（context7、playwright、github）"
+  hash -r
+  have npx || warn "找不到 Node.js，playwright 和 Antigravity 的 github 會無法啟動"
+  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
+fi
+
 # ---------------------------------------------------------------- PATH
 step "PATH"
 RCS=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && RCS+=("$HOME/.zshrc")
@@ -273,5 +386,6 @@ else say "${C_GRN}全部完成！${C_0}"; fi
 say ""; say "${C_CYAN}下一步：${C_0}"
 say "  1. 關閉並重新開啟終端機"
 say "  2. 分別執行 claude、codex、agy 完成首次登入"
-say "  3. 要同步 Claude 設定：bash 新電腦同步.sh"
+say "  3. 在 Claude Code 輸入 /mcp，完成需要登入的 MCP"
+say "  4. 要同步 Claude 設定：bash 新電腦同步.sh"
 [ $FAILED -eq 0 ]

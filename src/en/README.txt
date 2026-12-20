@@ -6,6 +6,9 @@ Installs (items already installed are skipped):
   pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI,
   OpenAI Codex CLI, Google Antigravity CLI (agy)
 and adds their install folders to PATH automatically.
+As the last step it configures the Context7, Playwright and GitHub MCP
+servers for Claude Code, Codex and Antigravity. Only missing servers are
+added; existing settings are left alone.
 
 HOW TO USE
   1. Copy the whole folder to the target computer (for example, the Desktop).
@@ -18,7 +21,8 @@ HOW TO USE
      (Git, gh, PowerShell 7 and Node.js install into Program Files and need it.)
   4. A result table is shown at the end. Press Enter to close.
   5. Close and reopen your terminal, then run claude, codex and agy once each
-     to sign in.
+     to sign in. In Claude Code, run /mcp to sign in to the MCP servers that
+     need it.
 
 NOTES
   - Installing WSL + Ubuntu needs a restart. Restart, run the setup again to
@@ -37,6 +41,10 @@ NOTES
   - If another Python version is already installed, it is left alone. Running
     with -Update switches to Python 3.14; the old version stays installed, but
     packages you added to it are not carried over.
+  - GitHub MCP needs a token. Setup asks before saving your GitHub CLI token
+    in a user environment variable, and opens a browser to sign in first if
+    needed. This is optional. Enabling it exposes the token to other programs
+    running as your Windows user.
   - Log file: %TEMP%\DevEnvSetup-<timestamp>.log
 
 TROUBLESHOOTING
@@ -55,6 +63,7 @@ ADVANCED OPTIONS
   -SkipGit / -SkipGh / -SkipPwsh / -SkipNode / -SkipPython / -SkipUv / -SkipVSCode
   -SkipPyPackages / -SkipClaudeDesktop / -SkipWsl
   -SkipClaude / -SkipCodex / -SkipAntigravity      Skip the given item
+  -SkipMcp              Do not configure MCP servers
   -TimeoutMinutes 30    Timeout per step in minutes (default 15)
   -NoPause              Do not wait for Enter at the end
   Example:  Install-DevEnv.cmd -Update -SkipVSCode
@@ -70,8 +79,6 @@ OPTIONAL CLAUDE SETTINGS SYNC
   These are reused from the local Git configuration on subsequent runs.
   A first run backs up conflicting files next to your .claude directory.
   Later runs commit and push changes to tracked and explicitly staged files.
-  Review your files for secrets before syncing. Use -SkipMcp to skip MCP setup.
+  Review your files for secrets before syncing.
   Only use -UseRepoScripts if you trust sync.ps1 and check.ps1 in your repo.
   With Node.js available, sync sets cleanupPeriodDays to 3650.
-  GitHub token setup is optional. Enabling it exposes your GitHub CLI token
-  to other programs running as your Windows user.

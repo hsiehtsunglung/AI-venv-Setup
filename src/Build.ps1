@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $src  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $src
 $dist = Join-Path $root 'dist'
-$version = '1.3.0.0'
+$version = '1.4.0.0'
 
 # ---- 檢查：語法，以及中英文版安裝程式的參數和函式是否一致
 function Get-ScriptShape([string]$Path) {

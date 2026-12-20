@@ -32,13 +32,15 @@ bash Install-DevEnv.sh
 bash Install-DevEnv.sh --update
 ```
 
-Restart your terminal after setup. Run `claude`, `codex` and `agy` separately to sign in. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
+Restart your terminal after setup. Run `claude`, `codex` and `agy` separately to sign in, then run `/mcp` in Claude Code to sign in to the MCP servers that need it. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
 
 | Included | Details |
 | --- | --- |
 | Both platforms | Git, GitHub CLI, Node.js LTS, Python, uv, markdown, pypdf, PySide6, Claude Code, Codex CLI and Antigravity CLI |
 | Windows | PowerShell 7, VS Code, Claude Desktop, WSL and Ubuntu. Use `-SkipWsl` to omit WSL. Setup can install winget and set CurrentUser execution policy to RemoteSigned when Restricted or AllSigned applies without a group policy. |
 | Linux | Ubuntu or Debian on x86_64 or arm64. VS Code and Claude Desktop require a desktop outside WSL. Google Chrome for Playwright is installed on amd64. |
+
+As its last step, setup configures the Context7, Playwright and GitHub MCP servers for Claude Code, Codex and Antigravity. It adds only what is missing and leaves existing settings alone. The result table shows the outcome for each tool. Claude Code uses the official plugins, which include their skills. Skills are not shared between the three tools. Skip this step with `-SkipMcp` on Windows or `--skip mcp` on Linux. GitHub MCP needs a token. Setup asks first and you can decline. Windows saves your GitHub CLI token in a user environment variable and opens a browser to sign in if needed. Linux adds one line to your shell startup file that asks GitHub CLI for the token. Enabling it makes the token available to programs running under your Windows user or inside your Linux shell.
 
 Windows keeps an existing Python by default. A new installation or `-Update` targets Python 3.14. Setup can remove the old Python Launcher after a successful switch. Existing interpreters stay installed, but their packages are not migrated. Linux uses the distribution's Python 3 and installs packages in `~/.venvs/ai`. Activate that environment with `source ~/.venvs/ai/bin/activate`.
 
@@ -52,7 +54,7 @@ Use a **separate, trusted private configuration repository**. This public instal
 4. Review the files to be replaced. The script backs up conflicting files next to `~/.claude` and saves the origin and identity in the local Git configuration. When Node.js is available, it sets `cleanupPeriodDays` to 3650. A copy of an existing settings file is kept outside the repository when that field changes.
 5. Run the same sync command on subsequent visits. It commits edits and deletions to tracked files and explicitly staged additions, rebases on `origin/main` and pushes pending commits. Review `git -C ~/.claude status --short` first. Stage new files individually. Resolve any conflicts before retrying.
 
-Sync also attempts to register Context7, Playwright and GitHub MCP for Claude Code, Codex and Antigravity. You may still need to sign in. Claude skills stay separate from the other tools. Skip MCP with `-SkipMcp` on Windows or `--skip-mcp` on Linux. GitHub token setup is optional. Enabling it makes the token available to programs running under your Windows user or inside your Linux shell.
+Sync only handles the configuration repository. MCP servers are configured by the installer. Claude skills kept in the `skills/` folder of your repository are synced with it. Add a new skill with `git add` first.
 
 For unattended runs, supply `AISETUP_REPO_URL`, `AISETUP_GIT_NAME` and `AISETUP_GIT_EMAIL` if missing. `AISETUP_CONFIG_DIR` overrides the default directory. `-Yes` or `--yes` accepts replacement after backup. On Windows, `-UseRepoScripts` opts into running `sync.ps1` and `check.ps1` from your configuration repository. Only enable this after reviewing them, as they control their own actions and upload rules.
 
@@ -60,4 +62,4 @@ For unattended runs, supply `AISETUP_REPO_URL`, `AISETUP_GIT_NAME` and `AISETUP_
 
 Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\Build.ps1` on Windows. It uses the ps2exe module, installing it for the current user if missing. It produces four release archives and checksums in `dist`. The Linux scripts can also run directly from `Linux/`.
 
-Run `python tests/sync_smoke.py` on Windows or `python3 tests/sync_smoke.py` on Linux. The tests use temporary local Git repositories and skip MCP registration. They do not install software or push to GitHub.
+Run `python tests/sync_smoke.py` on Windows or `python3 tests/sync_smoke.py` on Linux. The tests use temporary local Git repositories. They do not install software or push to GitHub.

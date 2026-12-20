@@ -4,7 +4,6 @@
 param(
     [switch]$Yes,
     [switch]$NoPause,
-    [switch]$SkipMcp,
     [switch]$UseRepoScripts,
     [string]$ConfigDir = $(if ($env:AISETUP_CONFIG_DIR) { $env:AISETUP_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }),
     [string]$RepoUrl   = $env:AISETUP_REPO_URL,
@@ -96,100 +95,8 @@ function Invoke-Check {
     if ($code -gt 0) { Write-Warn "check.ps1 回傳代碼 $code，請看上面有沒有 FAIL" }
 }
 
-# ---------------------------------------------------------------- MCP（只補缺少的，不動已經有的設定）
-$script:McpNames = @('context7', 'playwright', 'github')
-$script:TokenVar = 'GITHUB_PERSONAL_ACCESS_TOKEN'
-
 function Find-Command([string]$Name) {
     return (Get-Command "$Name.exe", "$Name.cmd" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-}
-
-function Add-ClaudeMcp {
-    # Claude Code：用官方 marketplace 的外掛，MCP 和外掛內的 skill 會一起裝好
-    $claude = Find-Command 'claude'
-    if (-not $claude) { Write-Warn "Claude Code：還沒安裝，略過"; return }
-    $have = (& $claude plugin list 2>$null | Out-String)
-    $todo = @($script:McpNames | Where-Object { $have -notmatch [regex]::Escape("$_@") })
-    if ($todo.Count -eq 0) { Write-Ok "Claude Code：已經有 $($script:McpNames -join '、')"; return }
-    if ((& $claude plugin marketplace list 2>$null | Out-String) -notmatch 'claude-plugins-official') {
-        & $claude plugin marketplace add anthropics/claude-plugins-official | Out-Null
-    }
-    foreach ($n in $todo) {
-        & $claude plugin install "$n@claude-plugins-official" --scope user | Out-Null
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Claude Code：已接上 $n" } else { Write-Fail "Claude Code：$n 沒有接上" }
-    }
-}
-
-function Add-CodexMcp {
-    if (-not (Find-Command 'codex')) { Write-Warn "Codex：還沒安裝，略過"; return }
-    $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
-    $file = Join-Path $codexHome 'config.toml'
-    $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { '' }
-    $block = @{
-        context7   = "[mcp_servers.context7]`nurl = `"https://mcp.context7.com/mcp`"`n"
-        playwright = "[mcp_servers.playwright]`ncommand = `"cmd`"`nargs = [`"/d`", `"/c`", `"npx`", `"-y`", `"@playwright/mcp@latest`", `"--browser`", `"msedge`", `"--isolated`", `"--headless`"]`n"
-        github     = "[mcp_servers.github]`nurl = `"https://api.githubcopilot.com/mcp/`"`nbearer_token_env_var = `"$script:TokenVar`"`n"
-    }
-    $todo = @($script:McpNames | Where-Object { $text -notmatch ('(?m)^\s*\[mcp_servers\."?' + $_ + '"?\]') })
-    if ($todo.Count -eq 0) { Write-Ok "Codex：已經有 $($script:McpNames -join '、')"; return }
-    try {
-        New-Item -ItemType Directory -Path $codexHome -Force -ErrorAction Stop | Out-Null
-        if ($text) { Copy-Item -LiteralPath $file -Destination ("{0}.bak-{1}" -f $file, (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force -ErrorAction Stop }
-        $new = $text
-        if ($new -and -not $new.EndsWith("`n")) { $new += "`n" }
-        foreach ($n in $todo) { $new += "`n" + $block[$n] }
-        [IO.File]::WriteAllText($file, $new, (New-Object Text.UTF8Encoding $false))
-        # 寫完請 codex 讀一次，讀不了就還原
-        & (Find-Command 'codex') mcp list 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            if ($text) { [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false)) } else { Remove-Item -LiteralPath $file -Force }
-            Write-Fail "Codex：讀不了新的設定，已還原成原本的"
-            return
-        }
-        Write-Ok "Codex：已接上 $($todo -join '、')"
-    } catch { Write-Fail "Codex：寫入設定失敗：$($_.Exception.Message)" }
-}
-
-function Add-AgyMcp {
-    $agy = Find-Command 'agy'
-    if (-not $agy) { Write-Warn "Antigravity：還沒安裝，略過"; return }
-    $have = (& $agy mcp list 2>$null | Out-String)
-    $todo = @($script:McpNames | Where-Object { $have -notmatch ('(?m)^\s*' + $_ + '\s') })
-    if ($todo.Count -eq 0) { Write-Ok "Antigravity：已經有 $($script:McpNames -join '、')"; return }
-    foreach ($n in $todo) {
-        switch ($n) {
-            'context7'   { & $agy mcp add context7 'https://mcp.context7.com/mcp' | Out-Null }
-            'playwright' { & $agy mcp add playwright '--' cmd /d /c npx -y '@playwright/mcp@latest' --browser msedge --isolated --headless | Out-Null }
-            'github'     { & $agy mcp add github '--' cmd /d /c npx -y mcp-remote 'https://api.githubcopilot.com/mcp/' --header ('Authorization:Bearer ${' + $script:TokenVar + '}') | Out-Null }
-        }
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Antigravity：已接上 $n" } else { Write-Fail "Antigravity：$n 沒有接上" }
-    }
-}
-
-function Set-GitHubToken {
-    # github MCP 需要 token，從這個環境變數讀取；沒有的話，徵得同意後用 gh 的登入 token
-    if ([Environment]::GetEnvironmentVariable($script:TokenVar, 'User') -or [Environment]::GetEnvironmentVariable($script:TokenVar, 'Machine')) {
-        Write-Ok "github MCP 的 token 已經設好"; return
-    }
-    Write-Warn "github MCP 需要 token，這台還沒設定。"
-    if ($Yes -or -not (Find-Command 'gh')) { Write-Info "再雙擊執行一次這個檔案就可以設定。"; return }
-    Write-Info "可以直接用你剛才登入 GitHub 的 token，會存成這個 Windows 帳號的環境變數 $script:TokenVar。"
-    Write-Info "存成環境變數後，用這個帳號執行的程式都讀得到，權限等同你的 GitHub 登入。"
-    if ((Read-Host "    輸入 Y 設定，其他鍵略過") -notmatch '^[Yy]') { Write-Info "已略過，其他 MCP 不受影響。"; return }
-    $token = [string](& gh.exe auth token --hostname github.com 2>$null | Select-Object -First 1)
-    if (-not $token) { Write-Fail "拿不到 token，請先執行 gh auth login"; return }
-    [Environment]::SetEnvironmentVariable($script:TokenVar, $token.Trim(), 'User')
-    Write-Ok "已設定，重新開啟終端機和 AI 工具後生效"
-}
-
-function Invoke-Mcp {
-    if ($SkipMcp) { return }
-    Write-Step "接上 MCP"
-    if (-not (Find-Command 'npx')) { Write-Warn "找不到 Node.js，playwright 和 Antigravity 的 github 會無法啟動，請先執行「安裝開發環境.cmd」" }
-    Add-ClaudeMcp
-    Add-CodexMcp
-    Add-AgyMcp
-    Set-GitHubToken
 }
 
 function Stop-Sync([string]$Text) { Write-Fail $Text; Exit-Script 1 }
@@ -292,7 +199,6 @@ if ($hasHead) {
     }
     Write-Ok "同步完成"
     Invoke-Check
-    Invoke-Mcp
     Exit-Script 0
 }
 
@@ -348,6 +254,5 @@ Write-Ok "設定已套用"
 if (-not (Test-CredentialSafe)) { Exit-Script 1 }
 Set-Retention
 Invoke-Check
-Invoke-Mcp
-Write-Info "完成。請開啟 Claude Code 檢查設定，並在 /mcp 完成需要的登入。"
+Write-Info "完成。請開啟 Claude Code 檢查設定。"
 Exit-Script 0
