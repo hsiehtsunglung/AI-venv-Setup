@@ -2,8 +2,8 @@
 <#
 .SYNOPSIS
     全自動安裝 AI 開發環境：Git、GitHub CLI、PowerShell 7、Node.js LTS、Python 3.14（官方 Install Manager，含 markdown、pypdf、PySide6）、uv、VS Code、
-    Claude Desktop、WSL + Ubuntu、Claude Code CLI、OpenAI Codex CLI、Google Antigravity CLI (agy)，自動加入 PATH，
-    並替這三個 AI 工具接上 MCP（context7、playwright、github）。
+    Claude Desktop、WSL + Ubuntu、Claude Code CLI、OpenAI Codex CLI、Google Antigravity CLI (agy)、
+    Meta Muse Code (muse)、xAI Grok Build (grok)，自動加入 PATH，並替 Claude Code、Codex、Antigravity、Muse Code、Grok Build 接上 MCP（context7、playwright、github）。
 
 .DESCRIPTION
     - 以「目前使用者」身分執行即可，不需要系統管理員權限（winget 安裝 Git / gh / PowerShell 7 / Node.js 時若需要，會自行跳出 UAC）。
@@ -33,6 +33,8 @@ param(
     [switch]$SkipClaude,
     [switch]$SkipCodex,
     [switch]$SkipAntigravity,
+    [switch]$SkipMuse,
+    [switch]$SkipGrok,
     [switch]$SkipMcp,
     [switch]$NoPause,         # 結束時不等待按鍵（給自動化流程用）
     [string]$LogDir = $env:TEMP,  # 紀錄檔存放目錄（沙箱測試時指向對應到主機的資料夾）
@@ -63,6 +65,8 @@ $InstallerUrls = @{
     Claude      = 'https://claude.ai/install.ps1'
     Codex       = 'https://chatgpt.com/codex/install.ps1'
     Antigravity = 'https://antigravity.google/cli/install.ps1'
+    Muse        = 'https://dev.meta.ai/install.ps1'
+    Grok        = 'https://x.ai/cli/install.ps1'
     Uv          = 'https://astral.sh/uv/install.ps1'
 }
 $PythonManagerId = 'Python.PythonInstallManager'   # 官方 Python Install Manager（py install / py list）
@@ -183,6 +187,19 @@ function Get-ToolVersion([string]$Exe) {
         $out = & $Exe --version 2>&1 | ForEach-Object { "$_" } | Where-Object { $_.Trim() } | Select-Object -First 1
         return ([string]$out).Trim()
     } catch { return '' }
+}
+
+function Get-VerifiedCliVersion([string]$Exe, [string]$ProductPattern, [hashtable]$Environment = @{}) {
+    if (-not $Exe) { return '' }
+    # 即使舊版還能查到版本，也要保留安裝時的逾時狀態。
+    $installTimedOut = $script:LastTimedOut
+    $probe = Invoke-CapturedCommand $Exe @('--version') 30 'Version' $Environment
+    $script:LastTimedOut = $installTimedOut -or $script:LastTimedOut
+    if ($probe.Code -ne 0) { return '' }
+    foreach ($line in ($probe.Output -split '\r?\n')) {
+        if ($line.Trim() -match "^$ProductPattern([ -]cli)?\s+v?\d+\.\d+") { return $line.Trim() }
+    }
+    return ''
 }
 
 function Test-PathWinner([string]$Name, [string]$ExpectedDir) {
@@ -478,32 +495,41 @@ function Hide-Secret([string]$Text) {
     return ($t -replace '(?i)((?:token|secret|password|passwd|api[_-]?key)\w*["'']?\s*[=:]\s*["'']?)(?!\$\{)[^\s"'',]+', '$1<redacted>')
 }
 
-function Invoke-McpCommand([string]$Exe, [string[]]$ArgumentList) {
-    # 執行 AI 工具的設定指令並取回輸出。輸入直接關閉、最多等 3 分鐘，工具停下來等人回答時不會卡住整個安裝
+function Invoke-McpCommand([string]$Exe, [string[]]$ArgumentList, [hashtable]$Environment = @{}, [string]$WorkingDirectory = '') {
+    Invoke-CapturedCommand $Exe $ArgumentList $McpTimeoutSeconds 'MCP' $Environment $WorkingDirectory
+}
+
+function Invoke-CapturedCommand([string]$Exe, [string[]]$ArgumentList, [int]$TimeoutSeconds, [string]$Label, [hashtable]$Environment = @{}, [string]$WorkingDirectory = '') {
+    # 關閉標準輸入並限制執行時間，避免工具停在互動提示。
     $script:LastTimedOut = $false
     $argLine = (@($ArgumentList) | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    Write-Log "MCP: $Exe $argLine"
+    Write-Log "${Label}: $Exe $argLine"
     $psi = New-Object Diagnostics.ProcessStartInfo
+    foreach ($key in $Environment.Keys) {
+        if ($null -eq $Environment[$key]) { $psi.EnvironmentVariables.Remove($key) }
+        else { $psi.EnvironmentVariables[$key] = $Environment[$key] }
+    }
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
     $psi.FileName = $Exe; $psi.Arguments = $argLine
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-    try { $p = [Diagnostics.Process]::Start($psi) } catch { Write-Log "MCP: $($_.Exception.Message)"; return [pscustomobject]@{ Code = -1; Output = '' } }
+    try { $p = [Diagnostics.Process]::Start($psi) } catch { Write-Log "${Label}: $($_.Exception.Message)"; return [pscustomobject]@{ Code = -1; Output = '' } }
     $p.StandardInput.Close()
     $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($McpTimeoutSeconds * 1000)) {
+    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
         $script:LastTimedOut = $true
         & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
-        Write-Log "MCP: timed out after $McpTimeoutSeconds s"
+        Write-Log "${Label}: timed out after $TimeoutSeconds s"
         return [pscustomobject]@{ Code = $script:TimeoutExitCode; Output = '' }
     }
     # 工具叫起來的背景程式可能還握著輸出管道，所以讀輸出也要限時
     $text = if ($out.Wait(5000)) { [string]$out.Result } else { '' }
     $errText = if ($err.Wait(1000)) { [string]$err.Result } else { '' }
-    Write-Log "MCP: exit $($p.ExitCode)"
+    Write-Log "${Label}: exit $($p.ExitCode)"
     # 成功時不記錄輸出（清單指令會列出使用者現有的設定）；失敗時才記，並先遮掉權杖
-    if ($p.ExitCode -ne 0) { Write-Log ("MCP output: " + (Hide-Secret ("$text`n$errText").Trim())) }
-    return [pscustomobject]@{ Code = [int]$p.ExitCode; Output = $text }
+    if ($Label -eq 'MCP' -and $p.ExitCode -ne 0) { Write-Log ("MCP output: " + (Hide-Secret ("$text`n$errText").Trim())) }
+    return [pscustomobject]@{ Code = [int]$p.ExitCode; Output = $text; Error = $errText }
 }
 
 function Add-McpResult([string]$Name, [string[]]$Todo, [string[]]$Bad, [string]$FailStatus) {
@@ -602,6 +628,79 @@ function Add-AgyMcp {
     Add-McpResult $name $todo $bad $failStatus
 }
 
+function Add-MuseMcp {
+    $name = 'MCP (Muse Code)'
+    $muse = Find-Tool 'muse' @((Join-Path $env:LOCALAPPDATA 'Programs\muse\muse.cmd'))
+    if (-not $muse) { Write-Warn "Muse Code：還沒安裝，略過"; Add-Result $name '略過' '' ''; return }
+    $museEnv = @{ MUSE_NO_AUTO_UPDATE = '1'; MUSE_LOGIN = '0' }
+    $list = Invoke-McpCommand $muse @('mcp', 'list', '--user', '--json') $museEnv
+    if ($list.Code -ne 0) { Write-Fail "Muse Code：讀不到 MCP 清單"; Add-Result $name (Get-FailStatus) '' ''; return }
+    try {
+        $parsed = $list.Output | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $parsed -or $null -eq $parsed.PSObject.Properties['servers']) { throw 'invalid' }
+        $have = @($parsed.servers | ForEach-Object { $_.name })
+    } catch {
+        Write-Fail "Muse Code：讀不到 MCP 清單"
+        Add-Result $name '失敗' '' ''
+        return
+    }
+    $todo = @($McpNames | Where-Object { $have -notcontains $_ })
+    if ($todo.Count -eq 0) { Write-Ok "Muse Code：已經有 $($McpNames -join '、')"; Add-Result $name '已存在' ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $a = switch ($n) {
+            'context7'   { @('mcp', 'add', 'context7', '--url', 'https://mcp.context7.com/mcp', '--user') }
+            'playwright' { @('mcp', 'add', 'playwright', '--user', '--', 'cmd', '/d', '/c', 'npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated', '--headless') }
+            'github'     { @('mcp', 'add', 'github', '--url', 'https://api.githubcopilot.com/mcp/', '--bearer-token-env-var', $McpTokenVar, '--user') }
+        }
+        $r = Invoke-McpCommand $muse $a $museEnv
+        if ($r.Code -eq 0) { Write-Ok "Muse Code：已接上 $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Muse Code：$n 沒有接上" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
+function Add-GrokMcp {
+    $name = 'MCP (Grok Build)'
+    $grok = Find-Tool 'grok' @((Join-Path $env:USERPROFILE '.grok\bin\grok.exe'))
+    if (-not $grok) { Write-Warn "Grok Build：還沒安裝，略過"; Add-Result $name '略過' '' ''; return }
+    # 移除權杖環境變數，避免 grok mcp list --json 把實際權杖展開到標準輸出；在 $env:USERPROFILE 執行，避免專案的 .grok/config.toml 遮蔽使用者設定
+    $grokEnv = @{ $McpTokenVar = $null }
+    $grokCwd = $env:USERPROFILE
+    $list = Invoke-McpCommand $grok @('mcp', 'list', '--json') $grokEnv $grokCwd
+    if ($list.Code -ne 0 -or $list.Error -match 'syntax error|Failed to load config') { Write-Fail "Grok Build：讀不到 MCP 清單"; Add-Result $name (Get-FailStatus) '' ''; return }
+    try {
+        $raw = $list.Output.Trim()
+        if ($raw -eq '[]') {
+            $have = @()
+        } else {
+            if (-not $raw.StartsWith('[')) { throw 'invalid' }
+            $parsed = ConvertFrom-Json $raw -ErrorAction Stop
+            $have = @($parsed | Where-Object { $_.scope -eq 'user' -and -not $_.source } | ForEach-Object { $_.name })
+        }
+    } catch {
+        Write-Fail "Grok Build：讀不到 MCP 清單"
+        Add-Result $name '失敗' '' ''
+        return
+    }
+    $todo = @($McpNames | Where-Object { $have -notcontains $_ })
+    if ($todo.Count -eq 0) { Write-Ok "Grok Build：已經有 $($McpNames -join '、')"; Add-Result $name '已存在' ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $a = switch ($n) {
+            'context7'   { @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'context7', 'https://mcp.context7.com/mcp') }
+            'playwright' { @('mcp', 'add', '--scope', 'user', 'playwright', '--', 'cmd', '/d', '/c', 'npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated', '--headless') }
+            'github'     { @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'github', 'https://api.githubcopilot.com/mcp/', '-H', ('Authorization: Bearer ${' + $McpTokenVar + '}')) }
+        }
+        $r = Invoke-McpCommand $grok $a $grokEnv $grokCwd
+        if ($r.Code -eq 0) { Write-Ok "Grok Build：已接上 $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Grok Build：$n 沒有接上" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
 function Test-Interactive {
     # 有人在主控台前、可以回答問題時才詢問；加了 -NoPause 或輸入被導向時一律不問
     try { return (-not $NoPause -and -not [Console]::IsInputRedirected) } catch { return $false }
@@ -639,7 +738,8 @@ $Host.UI.RawUI.WindowTitle = 'AI 開發環境自動安裝'
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Host "  AI 開發環境自動安裝程式" -ForegroundColor Magenta
 Write-Host "  Git / gh / pwsh / Node.js / Python / uv / VS Code" -ForegroundColor Magenta
-Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity / WSL Ubuntu" -ForegroundColor Magenta
+Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity" -ForegroundColor Magenta
+Write-Host "  Muse Code / Grok Build / WSL Ubuntu" -ForegroundColor Magenta
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Info "紀錄檔：$script:LogFile"
 if ($Update) { Write-Info "模式：更新（已安裝的工具也會重新安裝）" } else { Write-Info "模式：安裝（已安裝的工具會略過）" }
@@ -951,6 +1051,64 @@ if (-not $SkipAntigravity) {
     }
 }
 
+# ---------------------------------------------------------------- 10a. Muse Code / Grok Build
+if (-not $SkipMuse) {
+    Write-Step "Meta Muse Code CLI (muse)"
+    $museBin = Join-Path $env:LOCALAPPDATA 'Programs\muse'
+    $museCmd = Join-Path $museBin 'muse.cmd'
+    $muse = Find-Tool 'muse' @($museCmd)
+    $status = '已存在'
+    if (-not $muse -or $Update) {
+        # MUSE_LOGIN=0：下載被拒時不要停下來等人登入，直接回報失敗
+        # MUSE_NO_MODIFY_PATH：PATH 由 Add-UserPath 寫，官方的寫法會把既有的 %VAR% 展開
+        $prevLogin = $env:MUSE_LOGIN; $prevModifyPath = $env:MUSE_NO_MODIFY_PATH
+        try {
+            $env:MUSE_LOGIN = '0'; $env:MUSE_NO_MODIFY_PATH = '1'
+            $code = Invoke-RemoteInstaller $InstallerUrls.Muse
+        } finally {
+            $env:MUSE_LOGIN = $prevLogin; $env:MUSE_NO_MODIFY_PATH = $prevModifyPath
+        }
+        if ($code -eq 0) { $status = '已安裝' } else { $status = Get-FailStatus; Write-Warn "Muse Code 安裝程式回傳代碼 $code" }
+    }
+    if (Test-Path -LiteralPath $museCmd) { Add-UserPath $museBin }
+    $muse = Find-Tool 'muse' @($museCmd)
+    $v = Get-VerifiedCliVersion $muse 'muse([ -]code)?' @{ MUSE_NO_AUTO_UPDATE = '1'; MUSE_LOGIN = '0' }
+    if ($v) {
+        if ($muse -eq $museCmd) { Test-PathWinner 'muse' $museBin }
+        Write-ToolVersion $status $v
+        Add-Result 'Muse Code' $status $v $muse
+    } else {
+        Write-Fail "無法確認 Muse Code 版本，請檢查 muse --version 和 PATH"
+        Add-Result 'Muse Code' (Get-FailStatus) '' $muse
+    }
+}
+
+if (-not $SkipGrok) {
+    Write-Step "xAI Grok Build CLI (grok)"
+    $grokBin = Join-Path $env:USERPROFILE '.grok\bin'
+    $grokExe = Join-Path $grokBin 'grok.exe'
+    $grok = Find-Tool 'grok' @($grokExe)
+    $status = '已存在'
+    if (-not $grok -or $Update) {
+        # 先加好 PATH，官方安裝程式看到已經有就不會自己改寫（它的寫法會把既有的 %VAR% 展開）
+        try { [void][IO.Directory]::CreateDirectory($grokBin) } catch { }
+        Add-UserPath $grokBin
+        $code = Invoke-RemoteInstaller $InstallerUrls.Grok
+        if ($code -eq 0) { $status = '已安裝' } else { $status = Get-FailStatus; Write-Warn "Grok Build 安裝程式回傳代碼 $code" }
+    }
+    if (Test-Path -LiteralPath $grokExe) { Add-UserPath $grokBin }
+    $grok = Find-Tool 'grok' @($grokExe)
+    $v = Get-VerifiedCliVersion $grok 'grok([ -]build)?'
+    if ($v) {
+        if ($grok -eq $grokExe) { Test-PathWinner 'grok' $grokBin }
+        Write-ToolVersion $status $v
+        Add-Result 'Grok Build' $status $v $grok
+    } else {
+        Write-Fail "無法確認 Grok Build 版本，請檢查 grok --version 和 PATH"
+        Add-Result 'Grok Build' (Get-FailStatus) '' $grok
+    }
+}
+
 # ---------------------------------------------------------------- 10b. WSL + Ubuntu
 if (-not $SkipWsl) {
     Write-Step "WSL + Ubuntu（需要 UAC，裝完要重新開機）"
@@ -1024,6 +1182,8 @@ if (-not $SkipMcp) {
     Add-ClaudeMcp
     Add-CodexMcp
     Add-AgyMcp
+    Add-MuseMcp
+    Add-GrokMcp
     Set-McpGitHubToken
 }
 
@@ -1056,7 +1216,7 @@ if ($failed.Count -gt 0) {
 Write-Host ""
 Write-Host "下一步：" -ForegroundColor Cyan
 Write-Host "  1. 關閉並重新開啟終端機，讓新的 PATH 生效"
-Write-Host "  2. 分別執行 claude、codex、agy 完成首次登入"
+Write-Host "  2. 分別執行 claude、codex、agy、muse、grok 完成首次登入"
 Write-Host "  3. 在 Claude Code 輸入 /mcp，完成需要登入的 MCP"
 Write-Host "  4. 要同步 Claude 設定，雙擊「新電腦同步.cmd」"
 Write-Host ""

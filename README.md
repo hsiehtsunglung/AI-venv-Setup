@@ -32,15 +32,17 @@ bash Install-DevEnv.sh
 bash Install-DevEnv.sh --update
 ```
 
-Restart your terminal after setup. Run `claude`, `codex` and `agy` separately to sign in, then run `/mcp` in Claude Code to sign in to the MCP servers that need it. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
+Restart your terminal after setup. Run `claude`, `codex`, `agy`, `muse` and `grok` separately to sign in, then run `/mcp` in Claude Code to sign in to the MCP servers that need it. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
 
 | Included | Details |
 | --- | --- |
-| Both platforms | Git, GitHub CLI, Node.js LTS, Python, uv, markdown, pypdf, PySide6, Claude Code, Codex CLI and Antigravity CLI |
+| Both platforms | Git, GitHub CLI, Node.js LTS, Python, uv, markdown, pypdf, PySide6, Claude Code, Codex CLI, Antigravity CLI, Muse Code and Grok Build |
 | Windows | PowerShell 7, VS Code, Claude Desktop, WSL and Ubuntu. Use `-SkipWsl` to omit WSL. Setup can install winget and set CurrentUser execution policy to RemoteSigned when Restricted or AllSigned applies without a group policy. |
 | Linux | Ubuntu or Debian on x86_64 or arm64. VS Code and Claude Desktop require a desktop outside WSL. Google Chrome for Playwright is installed on amd64. |
 
-As its last step, setup configures the Context7, Playwright and GitHub MCP servers for Claude Code, Codex and Antigravity. It adds only what is missing and leaves existing settings alone. The result table shows the outcome for each tool. Claude Code uses the official plugins, which include their skills. Skills are not shared between the three tools. Skip this step with `-SkipMcp` on Windows or `--skip mcp` on Linux. GitHub MCP needs a token. Setup asks first and you can decline. Windows saves your GitHub CLI token in a user environment variable and opens a browser to sign in if needed. Linux adds one line to your shell startup file that asks GitHub CLI for the token. Enabling it makes the token available to programs running under your Windows user or inside your Linux shell.
+To skip Muse Code or Grok Build, use `-SkipMuse` or `-SkipGrok` on Windows and `--skip muse` or `--skip grok` on Linux. Grok Build also provides an `agent` command. If another tool uses that name, run `grok` to start Grok Build. To see which commands are on your PATH, run `where.exe agent` on Windows or `type -a agent` on Linux.
+
+As its last step, setup configures the Context7, Playwright and GitHub MCP servers for Claude Code, Codex, Antigravity, Muse Code and Grok Build. It adds only what is missing and leaves existing settings alone. The result table shows the outcome for each tool. Claude Code uses the official plugins, which include their skills. Skills are not shared between the five tools. Skip this step with `-SkipMcp` on Windows or `--skip mcp` on Linux. GitHub MCP needs a token. Setup asks first and you can decline. Windows saves your GitHub CLI token in a user environment variable and opens a browser to sign in if needed. Linux adds one line to your shell startup file that asks GitHub CLI for the token. Enabling it makes the token available to programs running under your Windows user or inside your Linux shell.
 
 Windows keeps an existing Python by default. A new installation or `-Update` targets Python 3.14. Setup can remove the old Python Launcher after a successful switch. Existing interpreters stay installed, but their packages are not migrated. Linux uses the distribution's Python 3 and installs packages in `~/.venvs/ai`. Activate that environment with `source ~/.venvs/ai/bin/activate`.
 

@@ -4,7 +4,7 @@
 # 用法：bash 安裝開發環境.sh [--update] [--skip 項目] ...
 #   --update        已安裝的工具也更新到最新版
 #   --skip 項目     跳過指定項目，可重複使用：
-#                   git gh node python pypackages uv chrome vscode desktop claude codex agy mcp
+#                   git gh node python pypackages uv chrome vscode desktop claude codex agy muse grok mcp
 #   --timeout 分鐘  每個步驟的逾時（預設 15）
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|mcp) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -112,15 +112,27 @@ finish() {
 
 # 通用流程：tool 名稱 指令 安裝函式。先看安裝函式的結束代碼，再確認指令在不在
 tool() {
-  local name="$1" cmd="$2" installer="$3" status='已存在'
+  local name="$1" cmd="$2" installer="$3" pattern="${4:-}" status='已存在'
+  FAIL_STATUS='失敗'
   step "$name"
-  if have "$cmd" && [ $UPDATE -eq 0 ]; then ok "已安裝，略過"
+  if have "$cmd" && [ $UPDATE -eq 0 ]; then
+    [ -n "$pattern" ] || ok "已安裝，略過"
   else
-    FAIL_STATUS='失敗'
     if "$installer"; then status='已安裝'; else status="$FAIL_STATUS"; fi
     hash -r
   fi
-  if have "$cmd"; then finish "$name" "$status" "$(ver "$cmd" --version)"
+  if [ -n "$pattern" ]; then
+    local output version rc
+    output="$(MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 timeout -k 5 30 "$cmd" --version </dev/null 2>/dev/null)"; rc=$?
+    version="$(grep -Eim1 "^[[:space:]]*$pattern([ -]cli)?[[:space:]]+v?[0-9]+[.][0-9]+" <<<"$output")"
+    if [ "$rc" -eq 0 ] && [ -n "$version" ]; then
+      finish "$name" "$status" "$version"
+    else
+      if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then FAIL_STATUS='逾時'; fi
+      fail "無法確認 $name 版本，請檢查 $cmd --version 和 PATH"
+      result "$name" "$FAIL_STATUS" ''
+    fi
+  elif have "$cmd"; then finish "$name" "$status" "$(ver "$cmd" --version)"
   else fail "找不到 $cmd"; result "$name" "$FAIL_STATUS" ''; fi
 }
 
@@ -167,6 +179,11 @@ i_agy()    { # 官方安裝程式偵測到既有檔案就不會重裝，更新�
   elif [ -f "$bin.old" ]; then mv -f "$bin.old" "$bin"; [ $rc -ne 0 ] || rc=1; fi
   return $rc
 }
+i_muse()   { # MUSE_LOGIN=0：下載被拒時不要停下來等人登入
+  fetch 'Muse Code' https://dev.meta.ai/install.sh "$WORK/muse.sh" && run '安裝 Muse Code' env MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash "$WORK/muse.sh"
+}
+# SHELL=/bin/sh：官方安裝程式就不會改 .bashrc/.zshrc（它會把 Grok 排到 PATH 最前面，蓋掉別的 agent），PATH 由後面的步驟加在尾端
+i_grok()   { fetch 'Grok Build' https://x.ai/cli/install.sh "$WORK/grok.sh" && run '安裝 Grok Build' env SHELL=/bin/sh bash "$WORK/grok.sh"; }
 
 # ---------------------------------------------------------------- MCP（只補缺少的，不動已經有的設定）
 MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
@@ -253,6 +270,94 @@ add_agy_mcp() {
     esac
     if [ $? -eq 0 ]; then ok "Antigravity：已接上 $n"
     else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Antigravity：$n 沒有接上"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+mcp_json_names() {
+  local mode="$1" file="$2"
+  if have python3; then
+    python3 -c '
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+if mode == "muse":
+    if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
+        sys.exit(1)
+    items = data["servers"]
+else:
+    if not isinstance(data, list):
+        sys.exit(1)
+    items = [s for s in data if isinstance(s, dict) and s.get("scope") == "user" and not s.get("source")]
+for s in items:
+    if isinstance(s, dict) and isinstance(s.get("name"), str):
+        print(s["name"])
+' "$mode" "$file" 2>/dev/null
+  elif have node; then
+    node -e '
+const fs = require("fs");
+const [mode, file] = process.argv.slice(1);
+const data = JSON.parse(fs.readFileSync(file, "utf8"));
+const items = mode === "muse"
+  ? (data && Array.isArray(data.servers) ? data.servers : null)
+  : (Array.isArray(data) ? data.filter((s) => s && s.scope === "user" && !s.source) : null);
+if (!items) process.exit(1);
+for (const s of items) if (s && typeof s.name === "string") console.log(s.name);
+' "$mode" "$file" 2>/dev/null
+  else
+    warn "讀取這個清單需要 python3 或 Node.js，請先安裝其中一個" >&2
+    return 1
+  fi
+}
+
+add_muse_mcp() {
+  local name='MCP (Muse Code)' n have_names todo=() bad=() stop=0 st='失敗'
+  have muse || { warn "Muse Code：還沒安裝，略過"; result "$name" '略過' ''; return; }
+  mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp list --user --json || { fail "Muse Code：讀不到 MCP 清單"; result "$name" "$FAIL_STATUS" ''; return; }
+  have_names="$(mcp_json_names muse "$STEPLOG")" || { fail "Muse Code：讀不到 MCP 清單"; result "$name" '失敗' ''; return; }
+  for n in "${MCPS[@]}"; do grep -qxF "$n" <<<"$have_names" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Muse Code：已經有 ${MCPS[*]}"; result "$name" '已存在' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add context7 --url https://mcp.context7.com/mcp --user ;;
+      playwright) mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add playwright --user -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add github --url https://api.githubcopilot.com/mcp/ --bearer-token-env-var "$TOKEN_VAR" --user ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Muse Code：已接上 $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Muse Code：$n 沒有接上"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+grok_mrun() {
+  # 在暫存空目錄 $WORK 執行，避免目前資料夾的 .grok/config.toml 遮蔽使用者設定；並移除權杖環境變數
+  local d="$PWD" rc
+  cd "$WORK" 2>/dev/null || true
+  mrun env -u "$TOKEN_VAR" "$@"; rc=$?
+  cd "$d" 2>/dev/null || true
+  return $rc
+}
+
+add_grok_mcp() {
+  local name='MCP (Grok Build)' grok='' n have_names todo=() bad=() stop=0 st='失敗'
+  if have grok; then grok=grok
+  elif [ -x "$HOME/.grok/bin/grok" ]; then grok="$HOME/.grok/bin/grok"
+  else warn "Grok Build：還沒安裝，略過"; result "$name" '略過' ''; return; fi
+  grok_mrun "$grok" mcp list --json || { fail "Grok Build：讀不到 MCP 清單"; result "$name" "$FAIL_STATUS" ''; return; }
+  have_names="$(mcp_json_names grok "$STEPLOG")" || { fail "Grok Build：讀不到 MCP 清單"; result "$name" '失敗' ''; return; }
+  for n in "${MCPS[@]}"; do grep -qxF "$n" <<<"$have_names" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Grok Build：已經有 ${MCPS[*]}"; result "$name" '已存在' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   grok_mrun "$grok" mcp add --scope user --transport http context7 https://mcp.context7.com/mcp ;;
+      playwright) grok_mrun "$grok" mcp add --scope user playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     grok_mrun "$grok" mcp add --scope user --transport http github https://api.githubcopilot.com/mcp/ -H "Authorization: Bearer \${$TOKEN_VAR}" ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Grok Build：已接上 $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Grok Build：$n 沒有接上"; fi
   done
   mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
 }
@@ -355,12 +460,18 @@ done
 want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
+want muse   && tool 'Muse Code' muse i_muse 'muse([ -]code)?'
+if want grok; then
+  # Grok 也提供 agent，保留現有指令的優先順序。
+  case ":$PATH:" in *":$HOME/.grok/bin:"*) ;; *) PATH="$PATH:$HOME/.grok/bin" ;; esac
+  tool 'Grok Build' grok i_grok 'grok([ -]build)?'
+fi
 
 if want mcp; then
   step "接上 MCP（context7、playwright、github）"
   hash -r
   have npx || warn "找不到 Node.js，playwright 和 Antigravity 的 github 會無法啟動"
-  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
+  add_claude_mcp; add_codex_mcp; add_agy_mcp; add_muse_mcp; add_grok_mcp; set_github_token
 fi
 
 # ---------------------------------------------------------------- PATH
@@ -369,6 +480,10 @@ RCS=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && RCS+=("$HOME/.zshrc")
 for rc in "${RCS[@]}"; do
   if grep -qs '# AISetup PATH' "$rc"; then ok "已經設好：$rc"
   else printf '\n# AISetup PATH\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n' >>"$rc"; ok "已加入：$rc"; fi
+  if want grok && [ -x "$HOME/.grok/bin/grok" ] && ! grep -qs '\.grok/bin' "$rc"; then
+    printf '\n# AISetup Grok PATH\ncase ":$PATH:" in *":$HOME/.grok/bin:"*) ;; *) export PATH="$PATH:$HOME/.grok/bin" ;; esac\n' >>"$rc"
+    ok "已加入 Grok Build 的路徑：$rc"
+  fi
 done
 
 # ---------------------------------------------------------------- 結果
@@ -385,7 +500,7 @@ if [ $FAILED -gt 0 ]; then
 else say "${C_GRN}全部完成！${C_0}"; fi
 say ""; say "${C_CYAN}下一步：${C_0}"
 say "  1. 關閉並重新開啟終端機"
-say "  2. 分別執行 claude、codex、agy 完成首次登入"
+say "  2. 分別執行 claude、codex、agy、muse、grok 完成首次登入"
 say "  3. 在 Claude Code 輸入 /mcp，完成需要登入的 MCP"
 say "  4. 要同步 Claude 設定：bash 新電腦同步.sh"
 [ $FAILED -eq 0 ]

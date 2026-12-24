@@ -4,7 +4,7 @@
 # Usage: bash Install-DevEnv.sh [--update] [--skip ITEM] ...
 #   --update           Also update installed tools
 #   --skip ITEM        Repeat this option to omit more than one item:
-#                      git gh node python pypackages uv chrome vscode desktop claude codex agy mcp
+#                      git gh node python pypackages uv chrome vscode desktop claude codex agy muse grok mcp
 #   --timeout MINUTES  Limit each step to this many minutes (default 15)
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|mcp) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -104,15 +104,27 @@ finish() {
 }
 
 tool() {
-  local name="$1" cmd="$2" installer="$3" status='Existing'
+  local name="$1" cmd="$2" installer="$3" pattern="${4:-}" status='Existing'
+  FAIL_STATUS='Failed'
   step "$name"
-  if have "$cmd" && [ $UPDATE -eq 0 ]; then ok "Already installed. Skipping."
+  if have "$cmd" && [ $UPDATE -eq 0 ]; then
+    [ -n "$pattern" ] || ok "Already installed. Skipping."
   else
-    FAIL_STATUS='Failed'
     if "$installer"; then status='Installed'; else status="$FAIL_STATUS"; fi
     hash -r
   fi
-  if have "$cmd"; then finish "$name" "$status" "$(ver "$cmd" --version)"
+  if [ -n "$pattern" ]; then
+    local output version rc
+    output="$(MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 timeout -k 5 30 "$cmd" --version </dev/null 2>/dev/null)"; rc=$?
+    version="$(grep -Eim1 "^[[:space:]]*$pattern([ -]cli)?[[:space:]]+v?[0-9]+[.][0-9]+" <<<"$output")"
+    if [ "$rc" -eq 0 ] && [ -n "$version" ]; then
+      finish "$name" "$status" "$version"
+    else
+      if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then FAIL_STATUS='Timeout'; fi
+      fail "Could not verify $name. Check $cmd --version and PATH."
+      result "$name" "$FAIL_STATUS" ''
+    fi
+  elif have "$cmd"; then finish "$name" "$status" "$(ver "$cmd" --version)"
   else fail "Command not found: $cmd"; result "$name" "$FAIL_STATUS" ''; fi
 }
 
@@ -158,6 +170,11 @@ i_agy()    {
   elif [ -f "$bin.old" ]; then mv -f "$bin.old" "$bin"; [ $rc -ne 0 ] || rc=1; fi
   return $rc
 }
+i_muse()   { # MUSE_LOGIN=0: report a refused download instead of waiting for a sign-in
+  fetch 'Muse Code' https://dev.meta.ai/install.sh "$WORK/muse.sh" && run 'Install Muse Code' env MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash "$WORK/muse.sh"
+}
+# SHELL=/bin/sh keeps the official installer out of .bashrc/.zshrc (it puts Grok first on PATH, hiding any other agent); the PATH step appends it instead
+i_grok()   { fetch 'Grok Build' https://x.ai/cli/install.sh "$WORK/grok.sh" && run 'Install Grok Build' env SHELL=/bin/sh bash "$WORK/grok.sh"; }
 
 # ---------------------------------------------------------------- MCP (adds only what is missing; existing settings are left alone)
 MCPS=(context7 playwright github); TOKEN_VAR=GITHUB_PERSONAL_ACCESS_TOKEN
@@ -244,6 +261,94 @@ add_agy_mcp() {
     esac
     if [ $? -eq 0 ]; then ok "Antigravity: added $n"
     else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Antigravity: could not add $n"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+mcp_json_names() {
+  local mode="$1" file="$2"
+  if have python3; then
+    python3 -c '
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+if mode == "muse":
+    if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
+        sys.exit(1)
+    items = data["servers"]
+else:
+    if not isinstance(data, list):
+        sys.exit(1)
+    items = [s for s in data if isinstance(s, dict) and s.get("scope") == "user" and not s.get("source")]
+for s in items:
+    if isinstance(s, dict) and isinstance(s.get("name"), str):
+        print(s["name"])
+' "$mode" "$file" 2>/dev/null
+  elif have node; then
+    node -e '
+const fs = require("fs");
+const [mode, file] = process.argv.slice(1);
+const data = JSON.parse(fs.readFileSync(file, "utf8"));
+const items = mode === "muse"
+  ? (data && Array.isArray(data.servers) ? data.servers : null)
+  : (Array.isArray(data) ? data.filter((s) => s && s.scope === "user" && !s.source) : null);
+if (!items) process.exit(1);
+for (const s of items) if (s && typeof s.name === "string") console.log(s.name);
+' "$mode" "$file" 2>/dev/null
+  else
+    warn "Reading this list needs python3 or Node.js. Install one of them first." >&2
+    return 1
+  fi
+}
+
+add_muse_mcp() {
+  local name='MCP (Muse Code)' n have_names todo=() bad=() stop=0 st='Failed'
+  have muse || { warn "Muse Code is not installed. Skipping."; result "$name" 'Skipped' ''; return; }
+  mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp list --user --json || { fail "Muse Code: could not read the MCP list"; result "$name" "$FAIL_STATUS" ''; return; }
+  have_names="$(mcp_json_names muse "$STEPLOG")" || { fail "Muse Code: could not read the MCP list"; result "$name" 'Failed' ''; return; }
+  for n in "${MCPS[@]}"; do grep -qxF "$n" <<<"$have_names" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Muse Code already has ${MCPS[*]}"; result "$name" 'Existing' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add context7 --url https://mcp.context7.com/mcp --user ;;
+      playwright) mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add playwright --user -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     mrun env MUSE_NO_AUTO_UPDATE=1 MUSE_LOGIN=0 muse mcp add github --url https://api.githubcopilot.com/mcp/ --bearer-token-env-var "$TOKEN_VAR" --user ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Muse Code: added $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Muse Code: could not add $n"; fi
+  done
+  mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
+}
+
+grok_mrun() {
+  # Run from the empty temp dir $WORK so a project .grok/config.toml cannot shadow user settings; unset the token variable
+  local d="$PWD" rc
+  cd "$WORK" 2>/dev/null || true
+  mrun env -u "$TOKEN_VAR" "$@"; rc=$?
+  cd "$d" 2>/dev/null || true
+  return $rc
+}
+
+add_grok_mcp() {
+  local name='MCP (Grok Build)' grok='' n have_names todo=() bad=() stop=0 st='Failed'
+  if have grok; then grok=grok
+  elif [ -x "$HOME/.grok/bin/grok" ]; then grok="$HOME/.grok/bin/grok"
+  else warn "Grok Build is not installed. Skipping."; result "$name" 'Skipped' ''; return; fi
+  grok_mrun "$grok" mcp list --json || { fail "Grok Build: could not read the MCP list"; result "$name" "$FAIL_STATUS" ''; return; }
+  have_names="$(mcp_json_names grok "$STEPLOG")" || { fail "Grok Build: could not read the MCP list"; result "$name" 'Failed' ''; return; }
+  for n in "${MCPS[@]}"; do grep -qxF "$n" <<<"$have_names" || todo+=("$n"); done
+  [ ${#todo[@]} -eq 0 ] && { ok "Grok Build already has ${MCPS[*]}"; result "$name" 'Existing' "${MCPS[*]}"; return; }
+  for n in "${todo[@]}"; do
+    [ $stop -eq 1 ] && { bad+=("$n"); continue; }
+    case "$n" in
+      context7)   grok_mrun "$grok" mcp add --scope user --transport http context7 https://mcp.context7.com/mcp ;;
+      playwright) grok_mrun "$grok" mcp add --scope user playwright -- npx -y @playwright/mcp@latest --browser chrome --isolated --headless ;;
+      github)     grok_mrun "$grok" mcp add --scope user --transport http github https://api.githubcopilot.com/mcp/ -H "Authorization: Bearer \${$TOKEN_VAR}" ;;
+    esac
+    if [ $? -eq 0 ]; then ok "Grok Build: added $n"
+    else st="$FAIL_STATUS"; stop=$MCP_TIMEOUT; bad+=("$n"); fail "Grok Build: could not add $n"; fi
   done
   mcp_result "$name" "${todo[*]}" "${bad[*]-}" "$st"
 }
@@ -342,12 +447,18 @@ done
 want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
+want muse   && tool 'Muse Code' muse i_muse 'muse([ -]code)?'
+if want grok; then
+  # Grok also ships agent. Keep existing commands first on PATH.
+  case ":$PATH:" in *":$HOME/.grok/bin:"*) ;; *) PATH="$PATH:$HOME/.grok/bin" ;; esac
+  tool 'Grok Build' grok i_grok 'grok([ -]build)?'
+fi
 
 if want mcp; then
   step "Configure MCP servers (context7, playwright, github)"
   hash -r
   have npx || warn "Node.js is missing. Playwright, and GitHub on Antigravity, will not start without it"
-  add_claude_mcp; add_codex_mcp; add_agy_mcp; set_github_token
+  add_claude_mcp; add_codex_mcp; add_agy_mcp; add_muse_mcp; add_grok_mcp; set_github_token
 fi
 
 step "PATH"
@@ -355,6 +466,10 @@ RCS=("$HOME/.bashrc"); [ -f "$HOME/.zshrc" ] && RCS+=("$HOME/.zshrc")
 for rc in "${RCS[@]}"; do
   if grep -qs '# AISetup PATH' "$rc"; then ok "Already configured in $rc"
   else printf '\n# AISetup PATH\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n' >>"$rc"; ok "Added to $rc"; fi
+  if want grok && [ -x "$HOME/.grok/bin/grok" ] && ! grep -qs '\.grok/bin' "$rc"; then
+    printf '\n# AISetup Grok PATH\ncase ":$PATH:" in *":$HOME/.grok/bin:"*) ;; *) export PATH="$PATH:$HOME/.grok/bin" ;; esac\n' >>"$rc"
+    ok "Added the Grok Build path to $rc"
+  fi
 done
 
 say ""; say "${C_MAG}=================== Results ===================${C_0}"
@@ -370,7 +485,7 @@ if [ $FAILED -gt 0 ]; then
 else say "${C_GRN}All done!${C_0}"; fi
 say ""; say "${C_CYAN}Next steps${C_0}"
 say "  1. Restart your terminal."
-say "  2. Run claude, codex and agy to sign in."
+say "  2. Run claude, codex, agy, muse and grok to sign in."
 say "  3. In Claude Code, run /mcp to sign in to the MCP servers that need it."
 say "  4. Optional Claude settings sync - bash Sync-ClaudeConfig.sh"
 [ $FAILED -eq 0 ]

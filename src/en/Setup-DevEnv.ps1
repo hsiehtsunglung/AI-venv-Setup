@@ -2,8 +2,8 @@
 <#
 .SYNOPSIS
     Fully automated AI development environment setup: Git, GitHub CLI, PowerShell 7, Node.js LTS, Python 3.14
-    (official Python Install Manager, with markdown, pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI, OpenAI Codex CLI and Google Antigravity CLI (agy), with automatic PATH setup.
-    It also configures the context7, playwright and github MCP servers for those three AI tools.
+    (official Python Install Manager, with markdown, pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI, OpenAI Codex CLI, Google Antigravity CLI (agy), Meta Muse Code (muse) and xAI Grok Build (grok), with automatic PATH setup.
+    It also configures the context7, playwright and github MCP servers for Claude Code, Codex, Antigravity, Muse Code and Grok Build.
 
 .DESCRIPTION
     - Run as the current user; administrator rights are not required (winget shows a UAC prompt by itself
@@ -35,6 +35,8 @@ param(
     [switch]$SkipClaude,
     [switch]$SkipCodex,
     [switch]$SkipAntigravity,
+    [switch]$SkipMuse,
+    [switch]$SkipGrok,
     [switch]$SkipMcp,
     [switch]$NoPause,         # Do not wait for Enter at the end (for automation)
     [string]$LogDir = $env:TEMP,  # Folder for the log file
@@ -66,6 +68,8 @@ $InstallerUrls = @{
     Claude      = 'https://claude.ai/install.ps1'
     Codex       = 'https://chatgpt.com/codex/install.ps1'
     Antigravity = 'https://antigravity.google/cli/install.ps1'
+    Muse        = 'https://dev.meta.ai/install.ps1'
+    Grok        = 'https://x.ai/cli/install.ps1'
     Uv          = 'https://astral.sh/uv/install.ps1'
 }
 $PythonManagerId = 'Python.PythonInstallManager'   # official Python Install Manager (py install / py list)
@@ -192,6 +196,19 @@ function Get-ToolVersion([string]$Exe) {
         $out = & $Exe --version 2>&1 | ForEach-Object { "$_" } | Where-Object { $_.Trim() } | Select-Object -First 1
         return ([string]$out).Trim()
     } catch { return '' }
+}
+
+function Get-VerifiedCliVersion([string]$Exe, [string]$ProductPattern, [hashtable]$Environment = @{}) {
+    if (-not $Exe) { return '' }
+    # Keep the installation timeout even if the old CLI still responds.
+    $installTimedOut = $script:LastTimedOut
+    $probe = Invoke-CapturedCommand $Exe @('--version') 30 'Version' $Environment
+    $script:LastTimedOut = $installTimedOut -or $script:LastTimedOut
+    if ($probe.Code -ne 0) { return '' }
+    foreach ($line in ($probe.Output -split '\r?\n')) {
+        if ($line.Trim() -match "^$ProductPattern([ -]cli)?\s+v?\d+\.\d+") { return $line.Trim() }
+    }
+    return ''
 }
 
 function Test-PathWinner([string]$Name, [string]$ExpectedDir) {
@@ -487,32 +504,41 @@ function Hide-Secret([string]$Text) {
     return ($t -replace '(?i)((?:token|secret|password|passwd|api[_-]?key)\w*["'']?\s*[=:]\s*["'']?)(?!\$\{)[^\s"'',]+', '$1<redacted>')
 }
 
-function Invoke-McpCommand([string]$Exe, [string[]]$ArgumentList) {
-    # Run a configuration command of an AI tool and capture its output. Input is closed and the wait is capped at 3 minutes, so a tool that stops to ask a question cannot stall the whole setup
+function Invoke-McpCommand([string]$Exe, [string[]]$ArgumentList, [hashtable]$Environment = @{}, [string]$WorkingDirectory = '') {
+    Invoke-CapturedCommand $Exe $ArgumentList $McpTimeoutSeconds 'MCP' $Environment $WorkingDirectory
+}
+
+function Invoke-CapturedCommand([string]$Exe, [string[]]$ArgumentList, [int]$TimeoutSeconds, [string]$Label, [hashtable]$Environment = @{}, [string]$WorkingDirectory = '') {
+    # Close stdin and limit the wait so an interactive prompt cannot stall setup.
     $script:LastTimedOut = $false
     $argLine = (@($ArgumentList) | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    Write-Log "MCP: $Exe $argLine"
+    Write-Log "${Label}: $Exe $argLine"
     $psi = New-Object Diagnostics.ProcessStartInfo
+    foreach ($key in $Environment.Keys) {
+        if ($null -eq $Environment[$key]) { $psi.EnvironmentVariables.Remove($key) }
+        else { $psi.EnvironmentVariables[$key] = $Environment[$key] }
+    }
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
     $psi.FileName = $Exe; $psi.Arguments = $argLine
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-    try { $p = [Diagnostics.Process]::Start($psi) } catch { Write-Log "MCP: $($_.Exception.Message)"; return [pscustomobject]@{ Code = -1; Output = '' } }
+    try { $p = [Diagnostics.Process]::Start($psi) } catch { Write-Log "${Label}: $($_.Exception.Message)"; return [pscustomobject]@{ Code = -1; Output = '' } }
     $p.StandardInput.Close()
     $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($McpTimeoutSeconds * 1000)) {
+    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
         $script:LastTimedOut = $true
         & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
-        Write-Log "MCP: timed out after $McpTimeoutSeconds s"
+        Write-Log "${Label}: timed out after $TimeoutSeconds s"
         return [pscustomobject]@{ Code = $script:TimeoutExitCode; Output = '' }
     }
     # A background process started by the tool may still hold the output pipe, so reading the output is time-limited too
     $text = if ($out.Wait(5000)) { [string]$out.Result } else { '' }
     $errText = if ($err.Wait(1000)) { [string]$err.Result } else { '' }
-    Write-Log "MCP: exit $($p.ExitCode)"
+    Write-Log "${Label}: exit $($p.ExitCode)"
     # Output is not logged on success (list commands print the existing configuration); on failure it is logged with tokens masked
-    if ($p.ExitCode -ne 0) { Write-Log ("MCP output: " + (Hide-Secret ("$text`n$errText").Trim())) }
-    return [pscustomobject]@{ Code = [int]$p.ExitCode; Output = $text }
+    if ($Label -eq 'MCP' -and $p.ExitCode -ne 0) { Write-Log ("MCP output: " + (Hide-Secret ("$text`n$errText").Trim())) }
+    return [pscustomobject]@{ Code = [int]$p.ExitCode; Output = $text; Error = $errText }
 }
 
 function Add-McpResult([string]$Name, [string[]]$Todo, [string[]]$Bad, [string]$FailStatus) {
@@ -611,6 +637,79 @@ function Add-AgyMcp {
     Add-McpResult $name $todo $bad $failStatus
 }
 
+function Add-MuseMcp {
+    $name = 'MCP (Muse Code)'
+    $muse = Find-Tool 'muse' @((Join-Path $env:LOCALAPPDATA 'Programs\muse\muse.cmd'))
+    if (-not $muse) { Write-Warn "Muse Code is not installed. Skipping."; Add-Result $name 'Skipped' '' ''; return }
+    $museEnv = @{ MUSE_NO_AUTO_UPDATE = '1'; MUSE_LOGIN = '0' }
+    $list = Invoke-McpCommand $muse @('mcp', 'list', '--user', '--json') $museEnv
+    if ($list.Code -ne 0) { Write-Fail "Muse Code: could not read the MCP list"; Add-Result $name (Get-FailStatus) '' ''; return }
+    try {
+        $parsed = $list.Output | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $parsed -or $null -eq $parsed.PSObject.Properties['servers']) { throw 'invalid' }
+        $have = @($parsed.servers | ForEach-Object { $_.name })
+    } catch {
+        Write-Fail "Muse Code: could not read the MCP list"
+        Add-Result $name $StFailed '' ''
+        return
+    }
+    $todo = @($McpNames | Where-Object { $have -notcontains $_ })
+    if ($todo.Count -eq 0) { Write-Ok "Muse Code already has $($McpNames -join ', ')"; Add-Result $name $StExisting ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $a = switch ($n) {
+            'context7'   { @('mcp', 'add', 'context7', '--url', 'https://mcp.context7.com/mcp', '--user') }
+            'playwright' { @('mcp', 'add', 'playwright', '--user', '--', 'cmd', '/d', '/c', 'npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated', '--headless') }
+            'github'     { @('mcp', 'add', 'github', '--url', 'https://api.githubcopilot.com/mcp/', '--bearer-token-env-var', $McpTokenVar, '--user') }
+        }
+        $r = Invoke-McpCommand $muse $a $museEnv
+        if ($r.Code -eq 0) { Write-Ok "Muse Code: added $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Muse Code: could not add $n" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
+function Add-GrokMcp {
+    $name = 'MCP (Grok Build)'
+    $grok = Find-Tool 'grok' @((Join-Path $env:USERPROFILE '.grok\bin\grok.exe'))
+    if (-not $grok) { Write-Warn "Grok Build is not installed. Skipping."; Add-Result $name 'Skipped' '' ''; return }
+    # Remove the token variable so grok mcp list --json does not expand the token into stdout; run from $env:USERPROFILE so a project .grok/config.toml cannot shadow user settings
+    $grokEnv = @{ $McpTokenVar = $null }
+    $grokCwd = $env:USERPROFILE
+    $list = Invoke-McpCommand $grok @('mcp', 'list', '--json') $grokEnv $grokCwd
+    if ($list.Code -ne 0 -or $list.Error -match 'syntax error|Failed to load config') { Write-Fail "Grok Build: could not read the MCP list"; Add-Result $name (Get-FailStatus) '' ''; return }
+    try {
+        $raw = $list.Output.Trim()
+        if ($raw -eq '[]') {
+            $have = @()
+        } else {
+            if (-not $raw.StartsWith('[')) { throw 'invalid' }
+            $parsed = ConvertFrom-Json $raw -ErrorAction Stop
+            $have = @($parsed | Where-Object { $_.scope -eq 'user' -and -not $_.source } | ForEach-Object { $_.name })
+        }
+    } catch {
+        Write-Fail "Grok Build: could not read the MCP list"
+        Add-Result $name $StFailed '' ''
+        return
+    }
+    $todo = @($McpNames | Where-Object { $have -notcontains $_ })
+    if ($todo.Count -eq 0) { Write-Ok "Grok Build already has $($McpNames -join ', ')"; Add-Result $name $StExisting ($McpNames -join ', ') ''; return }
+    $bad = @(); $failStatus = ''; $stop = $false
+    foreach ($n in $todo) {
+        if ($stop) { $bad += $n; continue }
+        $a = switch ($n) {
+            'context7'   { @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'context7', 'https://mcp.context7.com/mcp') }
+            'playwright' { @('mcp', 'add', '--scope', 'user', 'playwright', '--', 'cmd', '/d', '/c', 'npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated', '--headless') }
+            'github'     { @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'github', 'https://api.githubcopilot.com/mcp/', '-H', ('Authorization: Bearer ${' + $McpTokenVar + '}')) }
+        }
+        $r = Invoke-McpCommand $grok $a $grokEnv $grokCwd
+        if ($r.Code -eq 0) { Write-Ok "Grok Build: added $n" }
+        else { $failStatus = Get-FailStatus; $stop = $script:LastTimedOut; $bad += $n; Write-Fail "Grok Build: could not add $n" }
+    }
+    Add-McpResult $name $todo $bad $failStatus
+}
+
 function Test-Interactive {
     # Ask questions only when someone is at the console; never with -NoPause or redirected input
     try { return (-not $NoPause -and -not [Console]::IsInputRedirected) } catch { return $false }
@@ -648,7 +747,8 @@ $Host.UI.RawUI.WindowTitle = 'AI Dev Environment Setup'
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Host "  AI Development Environment Setup" -ForegroundColor Magenta
 Write-Host "  Git / gh / pwsh / Node.js / Python / uv / VS Code" -ForegroundColor Magenta
-Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity / WSL Ubuntu" -ForegroundColor Magenta
+Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity" -ForegroundColor Magenta
+Write-Host "  Muse Code / Grok Build / WSL Ubuntu" -ForegroundColor Magenta
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Info "Log file: $script:LogFile"
 if ($Update) { Write-Info "Mode: update (installed tools are reinstalled / updated)" } else { Write-Info "Mode: install (installed tools are skipped)" }
@@ -960,6 +1060,64 @@ if (-not $SkipAntigravity) {
     }
 }
 
+# ---------------------------------------------------------------- 10a. Muse Code / Grok Build
+if (-not $SkipMuse) {
+    Write-Step "Meta Muse Code CLI (muse)"
+    $museBin = Join-Path $env:LOCALAPPDATA 'Programs\muse'
+    $museCmd = Join-Path $museBin 'muse.cmd'
+    $muse = Find-Tool 'muse' @($museCmd)
+    $status = $StExisting
+    if (-not $muse -or $Update) {
+        # MUSE_LOGIN=0: if the download is refused, report a failure instead of waiting for a sign-in
+        # MUSE_NO_MODIFY_PATH: Add-UserPath writes PATH; the official installer would expand existing %VAR% entries
+        $prevLogin = $env:MUSE_LOGIN; $prevModifyPath = $env:MUSE_NO_MODIFY_PATH
+        try {
+            $env:MUSE_LOGIN = '0'; $env:MUSE_NO_MODIFY_PATH = '1'
+            $code = Invoke-RemoteInstaller $InstallerUrls.Muse
+        } finally {
+            $env:MUSE_LOGIN = $prevLogin; $env:MUSE_NO_MODIFY_PATH = $prevModifyPath
+        }
+        if ($code -eq 0) { $status = $StInstalled } else { $status = Get-FailStatus; Write-Warn "Muse Code installer returned code $code" }
+    }
+    if (Test-Path -LiteralPath $museCmd) { Add-UserPath $museBin }
+    $muse = Find-Tool 'muse' @($museCmd)
+    $v = Get-VerifiedCliVersion $muse 'muse([ -]code)?' @{ MUSE_NO_AUTO_UPDATE = '1'; MUSE_LOGIN = '0' }
+    if ($v) {
+        if ($muse -eq $museCmd) { Test-PathWinner 'muse' $museBin }
+        Write-ToolVersion $status $v
+        Add-Result 'Muse Code' $status $v $muse
+    } else {
+        Write-Fail "Could not verify Muse Code. Check muse --version and PATH."
+        Add-Result 'Muse Code' (Get-FailStatus) '' $muse
+    }
+}
+
+if (-not $SkipGrok) {
+    Write-Step "xAI Grok Build CLI (grok)"
+    $grokBin = Join-Path $env:USERPROFILE '.grok\bin'
+    $grokExe = Join-Path $grokBin 'grok.exe'
+    $grok = Find-Tool 'grok' @($grokExe)
+    $status = $StExisting
+    if (-not $grok -or $Update) {
+        # Add PATH first. The official installer leaves PATH alone when the entry exists (it would expand existing %VAR% entries)
+        try { [void][IO.Directory]::CreateDirectory($grokBin) } catch { }
+        Add-UserPath $grokBin
+        $code = Invoke-RemoteInstaller $InstallerUrls.Grok
+        if ($code -eq 0) { $status = $StInstalled } else { $status = Get-FailStatus; Write-Warn "Grok Build installer returned code $code" }
+    }
+    if (Test-Path -LiteralPath $grokExe) { Add-UserPath $grokBin }
+    $grok = Find-Tool 'grok' @($grokExe)
+    $v = Get-VerifiedCliVersion $grok 'grok([ -]build)?'
+    if ($v) {
+        if ($grok -eq $grokExe) { Test-PathWinner 'grok' $grokBin }
+        Write-ToolVersion $status $v
+        Add-Result 'Grok Build' $status $v $grok
+    } else {
+        Write-Fail "Could not verify Grok Build. Check grok --version and PATH."
+        Add-Result 'Grok Build' (Get-FailStatus) '' $grok
+    }
+}
+
 # ---------------------------------------------------------------- 10b. WSL + Ubuntu
 if (-not $SkipWsl) {
     Write-Step "WSL + Ubuntu (needs UAC and a restart)"
@@ -1033,6 +1191,8 @@ if (-not $SkipMcp) {
     Add-ClaudeMcp
     Add-CodexMcp
     Add-AgyMcp
+    Add-MuseMcp
+    Add-GrokMcp
     Set-McpGitHubToken
 }
 
@@ -1065,7 +1225,7 @@ if ($failed.Count -gt 0) {
 Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Cyan
 Write-Host "  1. Close and reopen your terminal so the new PATH takes effect"
-Write-Host "  2. Run claude, codex and agy once each to sign in"
+Write-Host "  2. Run claude, codex, agy, muse and grok once each to sign in"
 Write-Host "  3. In Claude Code, run /mcp to sign in to the MCP servers that need it"
 Write-Host ""
 

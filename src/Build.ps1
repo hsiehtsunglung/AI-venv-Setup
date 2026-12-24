@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $src  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $src
 $dist = Join-Path $root 'dist'
-$version = '1.4.0.0'
+$version = '1.5.0.0'
 
 # ---- 檢查：語法，以及中英文版安裝程式的參數和函式是否一致
 function Get-ScriptShape([string]$Path) {
@@ -59,7 +59,7 @@ if (-not (Get-Module -ListAvailable -Name ps2exe)) {
 }
 Import-Module ps2exe
 Invoke-ps2exe -inputFile "$src\en\Setup-DevEnv.ps1" -outputFile "$src\en\Setup-DevEnv.exe" -title 'AI Dev Environment Setup' `
-    -description 'Claude Code / Codex / Antigravity CLI installer' -product 'DevEnvSetup' -version $version -noConfigFile | Out-Null
+    -description 'Claude Code / Codex / Antigravity / Muse Code / Grok Build installer' -product 'DevEnvSetup' -version $version -noConfigFile | Out-Null
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
 # 只打包清單上的檔案，避免誤收舊程式、測試紀錄和私人設定。
@@ -87,5 +87,3 @@ $hashes = @(
     New-ReleaseZip 'Linux-en' @("$root\Linux\Install-DevEnv.sh", "$root\Linux\Sync-ClaudeConfig.sh", "$root\README.md")
 )
 [IO.File]::WriteAllText("$dist\SHA256SUMS.txt", ($hashes -join "`n") + "`n", [Text.Encoding]::ASCII)
-# 舊的英文版下載路徑也維持可用
-Copy-Item -LiteralPath "$dist\AI-venv-Setup-Windows-en.zip" -Destination "$dist\AI-DevEnv-Setup.zip" -Force

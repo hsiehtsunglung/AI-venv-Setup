@@ -4,11 +4,12 @@ AI Development Environment Setup
 Installs (items already installed are skipped):
   Git, GitHub CLI (gh), PowerShell 7, Node.js LTS, Python 3.14 (with markdown,
   pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI,
-  OpenAI Codex CLI, Google Antigravity CLI (agy)
+  OpenAI Codex CLI, Google Antigravity CLI (agy),
+  Meta Muse Code (muse), xAI Grok Build (grok)
 and adds their install folders to PATH automatically.
 As the last step it configures the Context7, Playwright and GitHub MCP
-servers for Claude Code, Codex and Antigravity. Only missing servers are
-added; existing settings are left alone.
+servers for Claude Code, Codex, Antigravity, Muse Code and Grok Build.
+Only missing servers are added; existing settings are left alone.
 
 HOW TO USE
   1. Copy the whole folder to the target computer (for example, the Desktop).
@@ -20,11 +21,13 @@ HOW TO USE
      shield icon on the taskbar.)
      (Git, gh, PowerShell 7 and Node.js install into Program Files and need it.)
   4. A result table is shown at the end. Press Enter to close.
-  5. Close and reopen your terminal, then run claude, codex and agy once each
+  5. Close and reopen your terminal, then run claude, codex, agy, muse and grok once each
      to sign in. In Claude Code, run /mcp to sign in to the MCP servers that
      need it.
 
 NOTES
+  - Grok Build also provides an agent command. If another tool uses that
+    name, start Grok Build with grok. Run "where.exe agent" to check PATH.
   - Installing WSL + Ubuntu needs a restart. Restart, run the setup again to
     confirm Ubuntu is installed, then open Ubuntu once from the Start menu.
   - Requires an Internet connection and 64-bit Windows 10/11.
@@ -63,6 +66,7 @@ ADVANCED OPTIONS
   -SkipGit / -SkipGh / -SkipPwsh / -SkipNode / -SkipPython / -SkipUv / -SkipVSCode
   -SkipPyPackages / -SkipClaudeDesktop / -SkipWsl
   -SkipClaude / -SkipCodex / -SkipAntigravity      Skip the given item
+  -SkipMuse / -SkipGrok                            Skip the given item
   -SkipMcp              Do not configure MCP servers
   -TimeoutMinutes 30    Timeout per step in minutes (default 15)
   -NoPause              Do not wait for Enter at the end
