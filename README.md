@@ -10,10 +10,12 @@ Open **Releases**, choose the latest release and extract the ZIP for your platfo
 
 | System | English | Traditional Chinese |
 | --- | --- | --- |
-| Windows 10/11, 64-bit | `AI-venv-Setup-Windows-en.zip` | `AI-venv-Setup-Windows-zh-TW.zip` |
-| Ubuntu or Debian, including WSL | `AI-venv-Setup-Linux-en.zip` | `AI-venv-Setup-Linux-zh-TW.zip` |
+| Windows 10/11, 64-bit | `AI-venv-Setup-<version>-Windows-en.zip` | `AI-venv-Setup-<version>-Windows-zh-TW.zip` |
+| Ubuntu or Debian, including WSL | `AI-venv-Setup-<version>-Linux-en.zip` | `AI-venv-Setup-<version>-Linux-zh-TW.zip` |
 
-Compare the ZIP's SHA-256 with `SHA256SUMS.txt` from the same release. Use `Get-FileHash .\AI-venv-Setup-Windows-en.zip` in PowerShell or `sha256sum AI-venv-Setup-Linux-en.zip` on Linux.
+The `<version>` in the table includes the leading `v`, for example `v1.6.0`. The v1.5.0 ZIP filenames omit `-<version>`.
+
+In the folder containing the ZIP, run `Get-FileHash .\AI-venv-Setup*-Windows-*.zip | Format-List Path,Hash` in PowerShell or `sha256sum AI-venv-Setup*-Linux-*.zip` on Linux. Compare the SHA-256 for the exact filename with the matching entry in `SHA256SUMS.txt` from the same release.
 
 ## Install
 
@@ -32,15 +34,15 @@ bash Install-DevEnv.sh
 bash Install-DevEnv.sh --update
 ```
 
-Restart your terminal after setup. Run `claude`, `codex`, `agy`, `muse` and `grok` separately to sign in, then run `/mcp` in Claude Code to sign in to the MCP servers that need it. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
+Restart your terminal after setup. Run `claude`, `codex`, `agy`, `muse` and `grok` separately to sign in, then run `/mcp` in Claude Code to sign in to the MCP servers that need it. To sign in to Tailscale, open it from the Start menu on Windows or run `sudo tailscale up` on Linux. If a step fails or times out, review the results and the log path shown on screen. Retry with the update flag if you were updating.
 
 | Included | Details |
 | --- | --- |
-| Both platforms | Git, GitHub CLI, Node.js LTS, Python, uv, markdown, pypdf, PySide6, Claude Code, Codex CLI, Antigravity CLI, Muse Code and Grok Build |
+| Both platforms | Git, GitHub CLI, Node.js LTS, Python, uv, markdown, pypdf, PySide6, Claude Code, Codex CLI, Antigravity CLI, Muse Code, Grok Build and Tailscale (skipped inside WSL, use the Windows version) |
 | Windows | PowerShell 7, VS Code, Claude Desktop, WSL and Ubuntu. Use `-SkipWsl` to omit WSL. Setup can install winget and set CurrentUser execution policy to RemoteSigned when Restricted or AllSigned applies without a group policy. |
 | Linux | Ubuntu or Debian on x86_64 or arm64. VS Code and Claude Desktop require a desktop outside WSL. Google Chrome for Playwright is installed on amd64. |
 
-To skip Muse Code or Grok Build, use `-SkipMuse` or `-SkipGrok` on Windows and `--skip muse` or `--skip grok` on Linux. Grok Build also provides an `agent` command. If another tool uses that name, run `grok` to start Grok Build. To see which commands are on your PATH, run `where.exe agent` on Windows or `type -a agent` on Linux.
+To skip Muse Code or Grok Build, use `-SkipMuse` or `-SkipGrok` on Windows and `--skip muse` or `--skip grok` on Linux. Grok Build also provides an `agent` command. If another tool uses that name, run `grok` to start Grok Build. To see which commands are on your PATH, run `where.exe agent` on Windows or `type -a agent` on Linux. To skip Tailscale, use `-SkipTailscale` on Windows or `--skip tailscale` on Linux. Skip it when updating a computer you are connected to through Tailscale, because the connection can drop.
 
 As its last step, setup configures the Context7, Playwright and GitHub MCP servers for Claude Code, Codex, Antigravity, Muse Code and Grok Build. It adds only what is missing and leaves existing settings alone. The result table shows the outcome for each tool. Claude Code uses the official plugins, which include their skills. Skills are not shared between the five tools. Skip this step with `-SkipMcp` on Windows or `--skip mcp` on Linux. GitHub MCP needs a token. Setup asks first and you can decline. Windows saves your GitHub CLI token in a user environment variable and opens a browser to sign in if needed. Linux adds one line to your shell startup file that asks GitHub CLI for the token. Enabling it makes the token available to programs running under your Windows user or inside your Linux shell.
 

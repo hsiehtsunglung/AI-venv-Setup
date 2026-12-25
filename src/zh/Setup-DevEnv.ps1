@@ -2,11 +2,11 @@
 <#
 .SYNOPSIS
     全自動安裝 AI 開發環境：Git、GitHub CLI、PowerShell 7、Node.js LTS、Python 3.14（官方 Install Manager，含 markdown、pypdf、PySide6）、uv、VS Code、
-    Claude Desktop、WSL + Ubuntu、Claude Code CLI、OpenAI Codex CLI、Google Antigravity CLI (agy)、
+    Claude Desktop、Tailscale、WSL + Ubuntu、Claude Code CLI、OpenAI Codex CLI、Google Antigravity CLI (agy)、
     Meta Muse Code (muse)、xAI Grok Build (grok)，自動加入 PATH，並替 Claude Code、Codex、Antigravity、Muse Code、Grok Build 接上 MCP（context7、playwright、github）。
 
 .DESCRIPTION
-    - 以「目前使用者」身分執行即可，不需要系統管理員權限（winget 安裝 Git / gh / PowerShell 7 / Node.js 時若需要，會自行跳出 UAC）。
+    - 以「目前使用者」身分執行即可，不需要系統管理員權限（winget 安裝 Git / gh / PowerShell 7 / Node.js / Tailscale 時若需要，會自行跳出 UAC）。
     - 已安裝的工具會自動略過；加上 -Update 會重新安裝 / 更新到最新版。
     - 電腦上已有別版 Python 時不會更換；加上 -Update 才會換成 3.14（舊版保留，裡面的套件不會自動搬過去）。
     - 安裝目錄會寫入「使用者 PATH」（保留 %VAR% 格式），並通知系統環境變數已變更。
@@ -29,6 +29,7 @@ param(
     [switch]$SkipVSCode,
     [switch]$SkipPyPackages,
     [switch]$SkipClaudeDesktop,
+    [switch]$SkipTailscale,
     [switch]$SkipWsl,
     [switch]$SkipClaude,
     [switch]$SkipCodex,
@@ -396,7 +397,7 @@ function Install-WingetIfMissing {
         Write-Ok "winget $v"
         return $true
     }
-    Write-Fail "winget 安裝失敗，需要 winget 的項目（Git、gh、PowerShell 7、Node.js、Python、VS Code）將無法安裝"
+    Write-Fail "winget 安裝失敗，需要 winget 的項目（Git、gh、PowerShell 7、Node.js、Python、VS Code、Tailscale）將無法安裝"
     return $false
 }
 
@@ -739,7 +740,7 @@ Write-Host "============================================================" -Foreg
 Write-Host "  AI 開發環境自動安裝程式" -ForegroundColor Magenta
 Write-Host "  Git / gh / pwsh / Node.js / Python / uv / VS Code" -ForegroundColor Magenta
 Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity" -ForegroundColor Magenta
-Write-Host "  Muse Code / Grok Build / WSL Ubuntu" -ForegroundColor Magenta
+Write-Host "  Muse Code / Grok Build / Tailscale / WSL Ubuntu" -ForegroundColor Magenta
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Info "紀錄檔：$script:LogFile"
 if ($Update) { Write-Info "模式：更新（已安裝的工具也會重新安裝）" } else { Write-Info "模式：安裝（已安裝的工具會略過）" }
@@ -753,7 +754,7 @@ if (-not [Environment]::Is64BitOperatingSystem) {
 Update-SessionPath
 
 # ---------------------------------------------------------------- 0. winget
-$needWinget = -not ($SkipGit -and $SkipGh -and $SkipPwsh -and $SkipNode -and $SkipPython -and $SkipVSCode -and $SkipClaudeDesktop)
+$needWinget = -not ($SkipGit -and $SkipGh -and $SkipPwsh -and $SkipNode -and $SkipPython -and $SkipVSCode -and $SkipClaudeDesktop -and $SkipTailscale)
 if ($needWinget) { [void](Install-WingetIfMissing) }
 
 # ---------------------------------------------------------------- 1. Git
@@ -945,6 +946,14 @@ if (-not $SkipClaudeDesktop) {
     } else {
         Add-Result 'Claude Desktop' (Get-FailStatus) '' ''
     }
+}
+
+# ---------------------------------------------------------------- 7c. Tailscale
+if (-not $SkipTailscale) {
+    $hadTailscale = [bool](Find-Tool 'tailscale' @("$env:ProgramFiles\Tailscale\tailscale.exe"))
+    Install-WingetTool -Name 'Tailscale' -Title 'Tailscale（需要 UAC）' -Id 'Tailscale.Tailscale' -Command 'tailscale' `
+        -Candidates @("$env:ProgramFiles\Tailscale\tailscale.exe")
+    if (-not $hadTailscale -and (Find-Tool 'tailscale' @("$env:ProgramFiles\Tailscale\tailscale.exe"))) { Add-Hint "Tailscale 第一次使用：從開始功能表開啟 Tailscale，在右下角的圖示選登入。" }
 }
 
 # ---------------------------------------------------------------- 8. Claude Code

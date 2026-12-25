@@ -3,8 +3,8 @@ AI Development Environment Setup
 
 Installs (items already installed are skipped):
   Git, GitHub CLI (gh), PowerShell 7, Node.js LTS, Python 3.14 (with markdown,
-  pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI,
-  OpenAI Codex CLI, Google Antigravity CLI (agy),
+  pypdf and PySide6), uv, VS Code, Claude Desktop, Tailscale, WSL + Ubuntu,
+  Claude Code CLI, OpenAI Codex CLI, Google Antigravity CLI (agy),
   Meta Muse Code (muse), xAI Grok Build (grok)
 and adds their install folders to PATH automatically.
 As the last step it configures the Context7, Playwright and GitHub MCP
@@ -19,13 +19,16 @@ HOW TO USE
      you expect and trust.
      (A UAC prompt can be hidden behind other windows - look for a flashing
      shield icon on the taskbar.)
-     (Git, gh, PowerShell 7 and Node.js install into Program Files and need it.)
+     (Git, gh, PowerShell 7, Node.js and Tailscale install into Program Files
+     and need it.)
   4. A result table is shown at the end. Press Enter to close.
   5. Close and reopen your terminal, then run claude, codex, agy, muse and grok once each
      to sign in. In Claude Code, run /mcp to sign in to the MCP servers that
-     need it.
+     need it. Open Tailscale from the Start menu to sign in.
 
 NOTES
+  - Use -SkipTailscale when updating a computer you are connected to through
+    Tailscale, because the connection can drop.
   - Grok Build also provides an agent command. If another tool uses that
     name, start Grok Build with grok. Run "where.exe agent" to check PATH.
   - Installing WSL + Ubuntu needs a restart. Restart, run the setup again to
@@ -64,7 +67,7 @@ ADVANCED OPTIONS
   type cmd, press Enter) and add options after the file name:
   -Update               Also update installed tools to the latest version
   -SkipGit / -SkipGh / -SkipPwsh / -SkipNode / -SkipPython / -SkipUv / -SkipVSCode
-  -SkipPyPackages / -SkipClaudeDesktop / -SkipWsl
+  -SkipPyPackages / -SkipClaudeDesktop / -SkipTailscale / -SkipWsl
   -SkipClaude / -SkipCodex / -SkipAntigravity      Skip the given item
   -SkipMuse / -SkipGrok                            Skip the given item
   -SkipMcp              Do not configure MCP servers

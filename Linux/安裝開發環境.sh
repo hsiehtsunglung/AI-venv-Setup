@@ -4,7 +4,7 @@
 # 用法：bash 安裝開發環境.sh [--update] [--skip 項目] ...
 #   --update        已安裝的工具也更新到最新版
 #   --skip 項目     跳過指定項目，可重複使用：
-#                   git gh node python pypackages uv chrome vscode desktop claude codex agy muse grok mcp
+#                   git gh node python pypackages uv chrome vscode desktop tailscale claude codex agy muse grok mcp
 #   --timeout 分鐘  每個步驟的逾時（預設 15）
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|tailscale|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -167,6 +167,10 @@ i_desktop() {
   echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" >"$WORK/claude.list"
   srun '設定 Claude Desktop 來源' install -m 644 "$WORK/claude.list" /etc/apt/sources.list.d/claude-desktop.list || return 1
   apt_update && apt_install 'Claude Desktop' claude-desktop
+}
+i_tailscale() { # 官方安裝程式的 apt update 抓不到來源也會回報成功，更新時要自己再確認
+  fetch Tailscale https://tailscale.com/install.sh "$WORK/tailscale.sh" && srun '安裝 Tailscale' sh "$WORK/tailscale.sh" || return 1
+  [ $UPDATE -eq 0 ] || { apt_update; apt_install Tailscale tailscale && apt_fresh tailscale; }
 }
 i_claude() { fetch 'Claude Code' https://claude.ai/install.sh "$WORK/claude.sh" && run '安裝 Claude Code' bash "$WORK/claude.sh" latest; }
 i_codex()  { fetch Codex https://chatgpt.com/codex/install.sh "$WORK/codex.sh" && run '安裝 Codex' env CODEX_NON_INTERACTIVE=1 sh "$WORK/codex.sh"; }
@@ -457,6 +461,16 @@ for item in 'vscode|VS Code|code' 'desktop|Claude Desktop|claude-desktop'; do
   else tool "$name" "$cmd" i_vscode; fi
 done
 
+TAILSCALE_NEW=0
+if want tailscale; then
+  if [ $IS_WSL -eq 1 ]; then step Tailscale; warn "WSL 請用 Windows 版，略過"; result Tailscale '略過' 'WSL 請用 Windows 版'
+  else
+    have tailscale || TAILSCALE_NEW=1
+    tool Tailscale tailscale i_tailscale
+    have tailscale || TAILSCALE_NEW=0
+  fi
+fi
+
 want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
@@ -503,4 +517,5 @@ say "  1. 關閉並重新開啟終端機"
 say "  2. 分別執行 claude、codex、agy、muse、grok 完成首次登入"
 say "  3. 在 Claude Code 輸入 /mcp，完成需要登入的 MCP"
 say "  4. 要同步 Claude 設定：bash 新電腦同步.sh"
+[ $TAILSCALE_NEW -eq 0 ] || say "  5. 執行 sudo tailscale up 登入 Tailscale"
 [ $FAILED -eq 0 ]

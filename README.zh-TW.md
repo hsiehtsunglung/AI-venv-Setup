@@ -10,10 +10,12 @@
 
 | 系統 | 繁體中文 | 英文 |
 | --- | --- | --- |
-| 64 位元 Windows 10／11 | `AI-venv-Setup-Windows-zh-TW.zip` | `AI-venv-Setup-Windows-en.zip` |
-| Ubuntu、Debian，含 WSL | `AI-venv-Setup-Linux-zh-TW.zip` | `AI-venv-Setup-Linux-en.zip` |
+| 64 位元 Windows 10／11 | `AI-venv-Setup-<版本>-Windows-zh-TW.zip` | `AI-venv-Setup-<版本>-Windows-en.zip` |
+| Ubuntu、Debian，含 WSL | `AI-venv-Setup-<版本>-Linux-zh-TW.zip` | `AI-venv-Setup-<版本>-Linux-en.zip` |
 
-可在 PowerShell 執行 `Get-FileHash .\AI-venv-Setup-Windows-zh-TW.zip`，或在 Linux 執行 `sha256sum AI-venv-Setup-Linux-zh-TW.zip`，與同一版的 `SHA256SUMS.txt` 比對。
+表中的 `<版本>` 包含開頭的 `v`，例如 `v1.6.0`。v1.5.0 的 ZIP 檔名省略 `-<版本>`。
+
+在存放 ZIP 的資料夾中，用 PowerShell 執行 `Get-FileHash .\AI-venv-Setup*-Windows-*.zip | Format-List Path,Hash`，或在 Linux 執行 `sha256sum AI-venv-Setup*-Linux-*.zip`。請依完整檔名，將 SHA-256 與同一版的 `SHA256SUMS.txt` 比對。
 
 ## 安裝開發環境
 
@@ -34,15 +36,15 @@ bash 安裝開發環境.sh
 bash 安裝開發環境.sh --update
 ```
 
-完成後重新開啟終端機，分別執行 `claude`、`codex`、`agy`、`muse`、`grok` 登入，再到 Claude Code 輸入 `/mcp` 完成需要登入的 MCP。若有失敗或逾時，請查看結果表與畫面上的紀錄檔路徑。更新失敗時請保留更新參數重試。
+完成後重新開啟終端機，分別執行 `claude`、`codex`、`agy`、`muse`、`grok` 登入，再到 Claude Code 輸入 `/mcp` 完成需要登入的 MCP。Tailscale 在 Windows 從開始功能表開啟後登入，在 Linux 執行 `sudo tailscale up`。若有失敗或逾時，請查看結果表與畫面上的紀錄檔路徑。更新失敗時請保留更新參數重試。
 
 | 平台 | 安裝項目與影響 |
 | --- | --- |
-| 兩者都有 | Git、GitHub CLI、Node.js LTS、Python、uv、markdown、pypdf、PySide6、Claude Code、Codex CLI、Antigravity CLI、Muse Code、Grok Build |
+| 兩者都有 | Git、GitHub CLI、Node.js LTS、Python、uv、markdown、pypdf、PySide6、Claude Code、Codex CLI、Antigravity CLI、Muse Code、Grok Build、Tailscale（WSL 內略過，請用 Windows 版） |
 | Windows | PowerShell 7、VS Code、Claude Desktop、WSL 和 Ubuntu。可加 `-SkipWsl` 略過 WSL。程式會視需要補裝 winget。若無群組原則管理，且原本是 Restricted 或 AllSigned，會將使用者的執行原則設為 RemoteSigned。 |
 | Linux | 支援 x86_64、arm64。VS Code 和 Claude Desktop 只在有桌面且非 WSL 時安裝。amd64 會另裝 Google Chrome 供 Playwright 使用。 |
 
-要略過 Muse Code 或 Grok Build，Windows 可加 `-SkipMuse` 或 `-SkipGrok`，Linux 可加 `--skip muse` 或 `--skip grok`。Grok Build 也有 `agent` 指令。若電腦上已有同名指令，請用 `grok` 啟動 Grok Build。可用 Windows 的 `where.exe agent` 或 Linux 的 `type -a agent` 查看各版本的位置。
+要略過 Muse Code 或 Grok Build，Windows 可加 `-SkipMuse` 或 `-SkipGrok`，Linux 可加 `--skip muse` 或 `--skip grok`。Grok Build 也有 `agent` 指令。若電腦上已有同名指令，請用 `grok` 啟動 Grok Build。可用 Windows 的 `where.exe agent` 或 Linux 的 `type -a agent` 查看各版本的位置。要略過 Tailscale，Windows 可加 `-SkipTailscale`，Linux 可加 `--skip tailscale`。若正透過 Tailscale 遠端連線，更新時請略過它，以免連線中斷。
 
 安裝的最後一步會分別替 Claude Code、Codex、Antigravity、Muse Code 和 Grok Build 接上 Context7、Playwright 和 GitHub MCP，只補缺少的，已有的設定不會更動，結果表會列出每個工具有沒有接上。Claude Code 用官方外掛安裝，外掛內的 skill 會一起裝好。這五個工具的 skill 各自獨立，不會共用。Windows 可加 `-SkipMcp`，Linux 可加 `--skip mcp` 略過。GitHub MCP 需要權杖，程式會先詢問，可以拒絕。Windows 會把 GitHub CLI 的權杖存成使用者環境變數，還沒登入時會先開瀏覽器登入。Linux 只在 shell 啟動檔寫入一行，每次開終端機時向 GitHub CLI 取得。若啟用，同一 Windows 使用者或該 Linux 終端機啟動的其他程式也能讀取權杖。
 

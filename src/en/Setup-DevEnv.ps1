@@ -2,12 +2,12 @@
 <#
 .SYNOPSIS
     Fully automated AI development environment setup: Git, GitHub CLI, PowerShell 7, Node.js LTS, Python 3.14
-    (official Python Install Manager, with markdown, pypdf and PySide6), uv, VS Code, Claude Desktop, WSL + Ubuntu, Claude Code CLI, OpenAI Codex CLI, Google Antigravity CLI (agy), Meta Muse Code (muse) and xAI Grok Build (grok), with automatic PATH setup.
+    (official Python Install Manager, with markdown, pypdf and PySide6), uv, VS Code, Claude Desktop, Tailscale, WSL + Ubuntu, Claude Code CLI, OpenAI Codex CLI, Google Antigravity CLI (agy), Meta Muse Code (muse) and xAI Grok Build (grok), with automatic PATH setup.
     It also configures the context7, playwright and github MCP servers for Claude Code, Codex, Antigravity, Muse Code and Grok Build.
 
 .DESCRIPTION
     - Run as the current user; administrator rights are not required (winget shows a UAC prompt by itself
-      when Git / gh / PowerShell 7 / Node.js need elevation).
+      when Git / gh / PowerShell 7 / Node.js / Tailscale need elevation).
     - Tools that are already installed are skipped; use -Update to reinstall / update them to the latest version.
     - If another Python version is already installed it is left alone; -Update switches to 3.14 (the old version is kept,
       but its packages are not carried over).
@@ -31,6 +31,7 @@ param(
     [switch]$SkipVSCode,
     [switch]$SkipPyPackages,
     [switch]$SkipClaudeDesktop,
+    [switch]$SkipTailscale,
     [switch]$SkipWsl,
     [switch]$SkipClaude,
     [switch]$SkipCodex,
@@ -405,7 +406,7 @@ function Install-WingetIfMissing {
         Write-Ok "winget $v"
         return $true
     }
-    Write-Fail "winget installation failed; items that need winget (Git, gh, PowerShell 7, Node.js, Python, VS Code) cannot be installed"
+    Write-Fail "winget installation failed; items that need winget (Git, gh, PowerShell 7, Node.js, Python, VS Code, Tailscale) cannot be installed"
     return $false
 }
 
@@ -748,7 +749,7 @@ Write-Host "============================================================" -Foreg
 Write-Host "  AI Development Environment Setup" -ForegroundColor Magenta
 Write-Host "  Git / gh / pwsh / Node.js / Python / uv / VS Code" -ForegroundColor Magenta
 Write-Host "  Claude Desktop / Claude Code / Codex / Antigravity" -ForegroundColor Magenta
-Write-Host "  Muse Code / Grok Build / WSL Ubuntu" -ForegroundColor Magenta
+Write-Host "  Muse Code / Grok Build / Tailscale / WSL Ubuntu" -ForegroundColor Magenta
 Write-Host "============================================================" -ForegroundColor Magenta
 Write-Info "Log file: $script:LogFile"
 if ($Update) { Write-Info "Mode: update (installed tools are reinstalled / updated)" } else { Write-Info "Mode: install (installed tools are skipped)" }
@@ -762,7 +763,7 @@ if (-not [Environment]::Is64BitOperatingSystem) {
 Update-SessionPath
 
 # ---------------------------------------------------------------- 0. winget
-$needWinget = -not ($SkipGit -and $SkipGh -and $SkipPwsh -and $SkipNode -and $SkipPython -and $SkipVSCode -and $SkipClaudeDesktop)
+$needWinget = -not ($SkipGit -and $SkipGh -and $SkipPwsh -and $SkipNode -and $SkipPython -and $SkipVSCode -and $SkipClaudeDesktop -and $SkipTailscale)
 if ($needWinget) { [void](Install-WingetIfMissing) }
 
 # ---------------------------------------------------------------- 1. Git
@@ -954,6 +955,14 @@ if (-not $SkipClaudeDesktop) {
     } else {
         Add-Result 'Claude Desktop' (Get-FailStatus) '' ''
     }
+}
+
+# ---------------------------------------------------------------- 7c. Tailscale
+if (-not $SkipTailscale) {
+    $hadTailscale = [bool](Find-Tool 'tailscale' @("$env:ProgramFiles\Tailscale\tailscale.exe"))
+    Install-WingetTool -Name 'Tailscale' -Title 'Tailscale (needs UAC)' -Id 'Tailscale.Tailscale' -Command 'tailscale' `
+        -Candidates @("$env:ProgramFiles\Tailscale\tailscale.exe")
+    if (-not $hadTailscale -and (Find-Tool 'tailscale' @("$env:ProgramFiles\Tailscale\tailscale.exe"))) { Add-Hint "First time with Tailscale: open Tailscale from the Start menu, then sign in from its taskbar icon." }
 }
 
 # ---------------------------------------------------------------- 8. Claude Code

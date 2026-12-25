@@ -4,7 +4,7 @@
 # Usage: bash Install-DevEnv.sh [--update] [--skip ITEM] ...
 #   --update           Also update installed tools
 #   --skip ITEM        Repeat this option to omit more than one item:
-#                      git gh node python pypackages uv chrome vscode desktop claude codex agy muse grok mcp
+#                      git gh node python pypackages uv chrome vscode desktop tailscale claude codex agy muse grok mcp
 #   --timeout MINUTES  Limit each step to this many minutes (default 15)
 set -u
 
@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1 ;;
     --skip)
       case "${2:-}" in
-        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
+        git|gh|node|python|pypackages|uv|chrome|vscode|desktop|tailscale|claude|codex|agy|muse|grok|mcp) SKIP="$SKIP$2 " ;;
         *) bad_option "$1" ;;
       esac
       shift ;;
@@ -158,6 +158,10 @@ i_desktop() {
   echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" >"$WORK/claude.list"
   srun 'Configure Claude Desktop packages' install -m 644 "$WORK/claude.list" /etc/apt/sources.list.d/claude-desktop.list || return 1
   apt_update && apt_install 'Claude Desktop' claude-desktop
+}
+i_tailscale() { # The official installer reports success even when apt update misses a source, so check it on updates
+  fetch Tailscale https://tailscale.com/install.sh "$WORK/tailscale.sh" && srun 'Install Tailscale' sh "$WORK/tailscale.sh" || return 1
+  [ $UPDATE -eq 0 ] || { apt_update; apt_install Tailscale tailscale && apt_fresh tailscale; }
 }
 i_claude() { fetch 'Claude Code' https://claude.ai/install.sh "$WORK/claude.sh" && run 'Install Claude Code' bash "$WORK/claude.sh" latest; }
 i_codex()  { fetch Codex https://chatgpt.com/codex/install.sh "$WORK/codex.sh" && run 'Install Codex' env CODEX_NON_INTERACTIVE=1 sh "$WORK/codex.sh"; }
@@ -444,6 +448,16 @@ for item in 'vscode|VS Code|code' 'desktop|Claude Desktop|claude-desktop'; do
   else tool "$name" "$cmd" i_vscode; fi
 done
 
+TAILSCALE_NEW=0
+if want tailscale; then
+  if [ $IS_WSL -eq 1 ]; then step Tailscale; warn "Use the Windows version with WSL. Skipping."; result Tailscale 'Skipped' 'Use the Windows version with WSL'
+  else
+    have tailscale || TAILSCALE_NEW=1
+    tool Tailscale tailscale i_tailscale
+    have tailscale || TAILSCALE_NEW=0
+  fi
+fi
+
 want claude && tool 'Claude Code' claude i_claude
 want codex  && tool 'Codex CLI' codex i_codex
 want agy    && tool 'Antigravity CLI' agy i_agy
@@ -488,4 +502,5 @@ say "  1. Restart your terminal."
 say "  2. Run claude, codex, agy, muse and grok to sign in."
 say "  3. In Claude Code, run /mcp to sign in to the MCP servers that need it."
 say "  4. Optional Claude settings sync - bash Sync-ClaudeConfig.sh"
+[ $TAILSCALE_NEW -eq 0 ] || say "  5. Run sudo tailscale up to sign in to Tailscale"
 [ $FAILED -eq 0 ]
